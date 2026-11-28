@@ -7,6 +7,8 @@ SystemRegs :: {
 	ime : U16,
 	postflg : U8,
 	haltcnt : [None(U8), Pending(U8)], # oh boy, I hate sideeffects
+	cpu_pending : U16,
+	timer_irq : { next_clock : U64, publish_if : U16, synchronize : U16, deliver : U16 },
 }.{
 	init : () -> SystemRegs
 	init = || {
@@ -16,6 +18,8 @@ SystemRegs :: {
 		ime: 0,
 		postflg: 0,
 		haltcnt: None(0),
+		cpu_pending: 0,
+		timer_irq: { next_clock: U64.highest, publish_if: 0, synchronize: 0, deliver: 0 },
 	}
 
 	get_interrupt_enables : SystemRegs -> U16
@@ -23,6 +27,18 @@ SystemRegs :: {
 
 	get_waitcnt : SystemRegs -> U16
 	get_waitcnt = |rgs| rgs.waitcnt
+
+	next_timer_irq_at : SystemRegs -> U64
+	next_timer_irq_at = |rgs| rgs.timer_irq.next_clock
+
+	next_cpu_irq_edge_at : SystemRegs -> U64
+	next_cpu_irq_edge_at = |rgs| {
+		if (rgs.timer_irq.next_clock == U64.highest or rgs.ime == 0 or irq_line_asserted(rgs)) return U64.highest
+		if (rgs.timer_irq.deliver.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock
+		if (rgs.timer_irq.synchronize.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock + 1
+		if (rgs.timer_irq.publish_if.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock + 2
+		U64.highest # no in-flight timer IRQ matches an enabled IE bit
+	}
 
 	read8 : SystemRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32)])
 	read8 = |rgs, addr| {
@@ -120,9 +136,17 @@ SystemRegs :: {
 		match addr {
 			0x200 => Ok({ ..rgs, interrupt_enables: val }) # mGBA somehow did not filter top 2 MSB, so I guess we will keep them as well.
 			0x202 => {
-				old_val = rgs.pending_interrupts
-				new_val = old_val.bitwise_and(val.bitwise_not())
-				Ok({ ..rgs, pending_interrupts: new_val })
+				keep = val.bitwise_not()
+				Ok({
+					..rgs,
+					pending_interrupts: rgs.pending_interrupts.bitwise_and(keep),
+					cpu_pending: rgs.cpu_pending.bitwise_and(keep),
+					timer_irq: {
+						..rgs.timer_irq,
+						synchronize: rgs.timer_irq.synchronize.bitwise_and(keep),
+						deliver: rgs.timer_irq.deliver.bitwise_and(keep),
+					},
+				})
 			}
 			0x204 => Ok({ ..rgs, waitcnt: val.bitwise_and(0x5FFF) })
 			0x206 => Ok(rgs)
@@ -169,12 +193,43 @@ SystemRegs :: {
 	hardware_request_interrupts = |rgs, val| {
 		# IF modification initiated via hardware
 		new_val = Bits.get_seg_of_u16_certain(val, 0, 14)
-		{ ..rgs, pending_interrupts: rgs.pending_interrupts.bitwise_or(new_val) }
+		{
+			..rgs,
+			pending_interrupts: rgs.pending_interrupts.bitwise_or(new_val),
+			cpu_pending: rgs.cpu_pending.bitwise_or(new_val),
+		}
 	}
 
 	enable_pending : SystemRegs -> U16
-	enable_pending = |rgs| Bits.get_seg_of_u16_certain(rgs.interrupt_enables, 0, 14).bitwise_and(rgs.pending_interrupts)
+	enable_pending = |rgs| Bits.get_seg_of_u16_certain(rgs.interrupt_enables, 0, 14).bitwise_and(rgs.cpu_pending)
 
-	interrupt_req_fired : SystemRegs -> Bool
-	interrupt_req_fired = |rgs| enable_pending(rgs) != 0 and Bits.get_ith_bit_u16_certain(rgs.ime, 0)
+	irq_line_asserted : SystemRegs -> Bool # cpu_pending first 2 MSB bits = 0
+	irq_line_asserted = |rgs| rgs.interrupt_enables.bitwise_and(rgs.cpu_pending) != 0
+		and Bits.get_ith_bit_u16_certain(rgs.ime, 0)
+
+	request_timer_irq : SystemRegs, U16, U64 -> SystemRegs
+	request_timer_irq = |rgs, mask, now| {
+		fresh = mask.bitwise_and(rgs.pending_interrupts.bitwise_not())
+		if (fresh == 0) return rgs
+		{
+			..rgs, # Make sure CPU will not see the newest IF bits change til next cycle
+			timer_irq: { ..rgs.timer_irq, next_clock: now + 1, publish_if: rgs.timer_irq.publish_if.bitwise_or(fresh) },
+		}
+	}
+
+	advance_irq_delivery : SystemRegs, U64 -> SystemRegs
+	advance_irq_delivery = |rgs, now| {
+		old = rgs.timer_irq
+		{
+			..rgs,
+			pending_interrupts: rgs.pending_interrupts.bitwise_or(old.publish_if),
+			cpu_pending: rgs.cpu_pending.bitwise_or(old.deliver), # Now cpu actually sees it
+			timer_irq: {
+				publish_if: 0,
+				synchronize: old.publish_if,
+				deliver: old.synchronize,
+				next_clock: if (old.publish_if == 0 and old.synchronize == 0) U64.highest else now + 1,
+			},
+		}
+	}
 }

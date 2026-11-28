@@ -74,11 +74,15 @@ Machine :: {
 		} else {
 			timer_at = TimerRegs.next_event_at(m.bus.io_regs.timers)
 			serial_at = SerialRegs.get_completion_at(m.bus.io_regs.serials)
-			at = match (timer_at, serial_at) {
-				(None, None) => m.next_lcd_at
-				(At(t), None) => t.min(m.next_lcd_at)
-				(None, At(t)) => t.min(m.next_lcd_at)
-				(At(t1), At(t2)) => t1.min(m.next_lcd_at).min(t2)
+			next_timer_irq_at = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+
+			earliest = At(next_timer_irq_at)
+				|> earlier_event(serial_at)
+				|> earlier_event(timer_at)
+
+			at = match earliest {
+				None => m.next_lcd_at
+				At(t) => t.min(m.next_lcd_at)
 			}
 			process_event_at(m, at, timer_at)
 		}
@@ -152,7 +156,7 @@ Machine :: {
 				}
 			}
 			# accept pending irq?
-			ready = if SystemRegs.interrupt_req_fired(m.bus.io_regs.system)
+			ready = if SystemRegs.irq_line_asserted(m.bus.io_regs.system)
 				and !Bits.get_ith_bit_u32_certain(m.cpu.hot.core.cpsr, 7) { # Cpu can block IRQ
 				(advanced, _) = take_opcode(m)?
 				irq_core = ARM7TDMI.handle_irq(advanced.cpu.hot.core)
@@ -210,13 +214,15 @@ run_halted_until = |m, target, num_of_actions| {
 		None => m.next_lcd_at
 		At(t) => t.min(m.next_lcd_at)
 	}
-	if first <= m.now or first >= lcd_or_serial_at or first > target or first > U64.highest - 2 {
+	# Should not batch if there is a LCD/serial/IRQ delivery event in the way
+	batch_barrier_at = lcd_or_serial_at.min(SystemRegs.next_timer_irq_at(m.bus.io_regs.system))
+	if first <= m.now or first >= batch_barrier_at or first > target or first > U64.highest - 2 {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
 	# Ordinary ticks schedule pending DMA at the FIRST tick.
 	# Query that deadline here; advance_to performs the actual update.
 	scheduled = DmaRegs.schedule_pending(m.bus.io_regs.dmas, first)
-	limit_before_dma = target.min(lcd_or_serial_at - 1)
+	limit_before_dma = target.min(batch_barrier_at - 1)
 	limit = match DmaRegs.next_ready_at(scheduled) {
 		None => limit_before_dma
 		# DMA is a thing but later than timer events
@@ -279,7 +285,7 @@ run_cpu_chunk = |m, target_time, action_budget| {
 		budget: action_budget,
 		schedule_dma: DmaRegs.has_unscheduled(m.bus.io_regs.dmas),
 	}
-	irq_asserted = SystemRegs.interrupt_req_fired(m.bus.io_regs.system)
+	irq_asserted = SystemRegs.irq_line_asserted(m.bus.io_regs.system)
 	(cold_bus, memory_view) = Bus.take_memory_view(m.bus)
 	cold_machine = { ..m, bus: cold_bus }
 	finish_cpu_chunk(cold_machine, Cpu.run_block(memory_view, state, limits, irq_asserted))
@@ -537,57 +543,64 @@ complete_execution = |m, outcome| {
 }
 
 process_event_at : Machine, U64, [None, At(U64)] -> Try((Machine, U8), _)
-process_event_at = |m, at, timer_at| {
-	if at < m.now {
-		Err(WrongEventTime)
+process_event_at = |before, at, timer_at| {
+	if (at < before.now) return Err(WrongEventTime)
+
+	# Update IRQ delivery before dealing with timer overflows
+	# A new overflow must wait til the nxt cycle to set its pending_interrupts bit
+	io = before.bus.io_regs
+	m = if SystemRegs.next_timer_irq_at(io.system) == at {
+		system = SystemRegs.advance_irq_delivery(io.system, at)
+		{ ..before, bus: { ..before.bus, io_regs: { ..io, system } } }
 	} else {
-		var $cur_machine = m
-		var $overflow_mask = 0
-		# Timer processing
-		($cur_machine, $overflow_mask) = if timer_at == At(at) {
-			process_timer_at($cur_machine, at)?
-		} else {
-			(
-				{
-					..m,
-					bus: {
-						..m.bus,
-						io_regs: {
-							..m.bus.io_regs,
-							timers: TimerRegs.sync_idle_to_known_next(
-								$cur_machine.bus.io_regs.timers,
-								at,
-								timer_at,
-							)?,
-						},
-					},
-				},
-				0,
-			)
-		}
-		if SerialRegs.get_completion_at($cur_machine.bus.io_regs.serials) == At(at) {
-			(serial_rgs, irq) = SerialRegs.complete_at($cur_machine.bus.io_regs.serials, at)
-			$cur_machine = {
-				..$cur_machine,
-				bus: {
-					..$cur_machine.bus,
-					io_regs: {
-						..$cur_machine.bus.io_regs,
-						serials: serial_rgs,
-						system: SystemRegs.hardware_request_interrupts($cur_machine.bus.io_regs.system, irq),
-					},
-				},
-			}
-		}
-		# LCD processing
-		if $cur_machine.next_lcd_at == at {
-			after_lcd = process_lcd_event($cur_machine, at)?
-			$cur_machine = after_lcd
-		} else {} # No need to touch lcd as its not triggered yet.
-		# So the new at will either be the (now previous) next_lcd_at update timestamp
-		# or the next timer reg event time, or both, since it is determined by a min
-		Ok(({ ..$cur_machine, now: at }, $overflow_mask))
+		before
 	}
+	var $cur_machine = m
+	var $overflow_mask = 0
+	# Timer processing
+	($cur_machine, $overflow_mask) = if timer_at == At(at) {
+		process_timer_at($cur_machine, at)?
+	} else {
+		(
+			{
+				..m,
+				bus: {
+					..m.bus,
+					io_regs: {
+						..m.bus.io_regs,
+						timers: TimerRegs.sync_idle_to_known_next(
+							$cur_machine.bus.io_regs.timers,
+							at,
+							timer_at,
+						)?,
+					},
+				},
+			},
+			0,
+		)
+	}
+	if SerialRegs.get_completion_at($cur_machine.bus.io_regs.serials) == At(at) {
+		(serial_rgs, irq) = SerialRegs.complete_at($cur_machine.bus.io_regs.serials, at)
+		$cur_machine = {
+			..$cur_machine,
+			bus: {
+				..$cur_machine.bus,
+				io_regs: {
+					..$cur_machine.bus.io_regs,
+					serials: serial_rgs,
+					system: SystemRegs.hardware_request_interrupts($cur_machine.bus.io_regs.system, irq),
+				},
+			},
+		}
+	}
+	# LCD processing
+	if $cur_machine.next_lcd_at == at {
+		after_lcd = process_lcd_event($cur_machine, at)?
+		$cur_machine = after_lcd
+	} else {} # No need to touch lcd as its not triggered yet.
+	# So the new at will either be the (now previous) next_lcd_at update timestamp
+	# or the next timer reg event time, or both, since it is determined by a min
+	Ok(({ ..$cur_machine, now: at }, $overflow_mask))
 }
 
 # overflow val is returned for better debugging purpose
@@ -597,16 +610,28 @@ process_timer_at = |m, at| {
 		Stopped => Ok((m, 0))
 		_ => {
 			if at >= m.now {
-				(new_timers_rgs, masks) = TimerRegs.process_at(m.bus.io_regs.timers, at)?
-				(new_sound_rgs, fifo_requests) = SoundRegs.on_timer_overflow(m.bus.io_regs.sound, masks.overflow_mask)?
-				new_system_rgs = SystemRegs.hardware_request_interrupts(m.bus.io_regs.system, masks.irq_mask)
+				(new_timers_rgs, masks) =
+					TimerRegs.process_at(m.bus.io_regs.timers, at)?
+				(new_sound_rgs, fifo_requests) =
+					SoundRegs.on_timer_overflow(m.bus.io_regs.sound, masks.overflow_mask)?
+				# timer overflow + IRQ enabled -> its IF bit is set one cycle later
+				# after 3 cycles, if IE and IME both allow it, signals an IRQ to the CPU
+				# aligning with NBA ^
+				new_system_rgs =
+					SystemRegs.request_timer_irq(m.bus.io_regs.system, masks.irq_mask, at)
 				new_dmas = DmaRegs.schedule_pending(DmaRegs.trigger_fifo(m.bus.io_regs.dmas, fifo_requests), at)
 				Ok((
 					{
 						..m,
 						bus: {
 							..m.bus,
-							io_regs: { ..m.bus.io_regs, timers: new_timers_rgs, system: new_system_rgs, sound: new_sound_rgs, dmas: new_dmas },
+							io_regs: {
+								..m.bus.io_regs,
+								timers: new_timers_rgs,
+								system: new_system_rgs,
+								sound: new_sound_rgs,
+								dmas: new_dmas,
+							},
 						},
 						now: at,
 					},
@@ -698,13 +723,14 @@ next_cpu_event_at = |m| {
 	next_serial_time = SerialRegs.get_completion_at(m.bus.io_regs.serials)
 	next_timer_time = TimerRegs.next_event_at(m.bus.io_regs.timers)
 	next_dma_time = DmaRegs.next_ready_at(m.bus.io_regs.dmas)
-	earliest_non_lcd_time =
+	earliest_non_lcd_or_irq_delivery_time =
 		next_serial_time |> earlier_event(next_timer_time) |> earlier_event(next_dma_time)
 
-	next_lcd_time = m.next_lcd_at
-	match earliest_non_lcd_time {
-		None => next_lcd_time
-		At(t) => next_lcd_time.min(t)
+	next_timer_irq_delivery = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+	earliest_timer_irq_lcd_time = m.next_lcd_at.min(next_timer_irq_delivery)
+	match earliest_non_lcd_or_irq_delivery_time {
+		None => earliest_timer_irq_lcd_time
+		At(t) => earliest_timer_irq_lcd_time.min(t)
 	}
 }
 
@@ -724,9 +750,10 @@ next_cpu_block_event_at = |m| {
 	timer_boundary = TimerRegs.next_batch_boundary_at(m.bus.io_regs.timers)
 	earliest =
 		next_serial_time |> earlier_event(timer_boundary) |> earlier_event(next_dma_time)
+	lcd_or_cpu_irq_at = m.next_lcd_at.min(SystemRegs.next_cpu_irq_edge_at(m.bus.io_regs.system))
 	match earliest {
-		At(t) => m.next_lcd_at.min(t)
-		None => m.next_lcd_at
+		At(t) => lcd_or_cpu_irq_at.min(t)
+		None => lcd_or_cpu_irq_at
 	}
 }
 
@@ -1138,11 +1165,11 @@ advance_to_with = |m, target, finish_func| {
 		given_m,
 		given_target,
 		given_at,
-		lcd_or_serial_at,
+		lcd_or_serial_or_nxt_timer_irq_at,
 		given_timer_at,
 	| {
-		if given_at > given_m.now and given_at < lcd_or_serial_at {
-			limit = given_target.min(lcd_or_serial_at - 1)
+		if given_at > given_m.now and given_at < lcd_or_serial_or_nxt_timer_irq_at {
+			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at - 1)
 			if given_at < limit {
 				match TimerRegs.try_batch_ticks_to_known_next(given_m.bus.io_regs.timers, limit, given_at) {
 					NoBatch => {}
@@ -1165,17 +1192,18 @@ advance_to_with = |m, target, finish_func| {
 	}
 	if (m.power_state == Stopped) return finish_func(m)
 	if (target < m.now) return Err(WrongEventTime)
-	lcd_or_serial_at = match SerialRegs.get_completion_at(m.bus.io_regs.serials) {
-		None => m.next_lcd_at
-		At(t) => t.min(m.next_lcd_at)
+	next_timer_irq_at = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+	lcd_or_serial_or_nxt_timer_irq_at = match SerialRegs.get_completion_at(m.bus.io_regs.serials) {
+		None => m.next_lcd_at.min(next_timer_irq_at)
+		At(t) => t.min(m.next_lcd_at).min(next_timer_irq_at)
 	}
 	timer_at = TimerRegs.next_event_at(m.bus.io_regs.timers)
 	at = match timer_at {
-		None => lcd_or_serial_at
-		At(t) => t.min(lcd_or_serial_at)
+		None => lcd_or_serial_or_nxt_timer_irq_at
+		At(t) => t.min(lcd_or_serial_or_nxt_timer_irq_at)
 	}
 	if at <= target {
-		(processed, _) = process_event_or_batch(m, target, at, lcd_or_serial_at, timer_at)?
+		(processed, _) = process_event_or_batch(m, target, at, lcd_or_serial_or_nxt_timer_irq_at, timer_at)?
 		return advance_to_with(processed, target, finish_func)
 	}
 	finish_func({
