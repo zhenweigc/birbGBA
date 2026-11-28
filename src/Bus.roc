@@ -312,6 +312,7 @@ Bus := {
 
 	read16 : Bus,
 	U32,
+	U8,
 	ReadPurpose,
 	ReadContext -> Try(
 		ReadResult(U16, Bus),
@@ -323,7 +324,7 @@ Bus := {
 			MissingOpenBus,
 		],
 	)
-	read16 = |bus, addr, purpose, cxt| {
+	read16 = |bus, addr, addr_low, purpose, cxt| {
 		if (addr.mod_by(2) == 1) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
 		(device_val, device_mask, state, bios_latch_update) = match region {
@@ -383,7 +384,7 @@ Bus := {
 			GamePakRAM => {
 				# There is no real R16 for SRAM in GBA hardware, so the return result is just duplicated
 				# https://problemkaputt.de/gbatek-gba-unpredictable-things.htm
-				byte = Save.read_gamepak_ram8(bus.save, relative_addr)?.to_u16()
+				byte = Save.read_gamepak_ram8(bus.save, relative_addr.bitwise_or(addr_low.to_u32()))?.to_u16()
 				(byte.shl_wrap(8).bitwise_or(byte), U16.highest, Unchanged, Unchanged)
 			}
 			Unused => (0, 0, Unchanged, Unchanged)
@@ -526,6 +527,7 @@ Bus := {
 
 	read32 : Bus,
 	U32,
+	U8,
 	ReadPurpose,
 	ReadContext -> Try(
 		ReadResult(U32, Bus),
@@ -537,7 +539,7 @@ Bus := {
 			MissingBIOSLatch,
 		],
 	)
-	read32 = |bus, addr, purpose, cxt| {
+	read32 = |bus, addr, addr_low, purpose, cxt| {
 		if (addr.mod_by(4) > 0) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
 		(device_val, device_mask, state) = match region {
@@ -580,7 +582,7 @@ Bus := {
 				)
 			}
 			GamePakRAM => {
-				byte = Save.read_gamepak_ram8(bus.save, relative_addr)?.to_u32()
+				byte = Save.read_gamepak_ram8(bus.save, relative_addr.bitwise_or(addr_low.to_u32()))?.to_u32()
 				(
 					byte.shl_wrap(24).bitwise_or(byte.shl_wrap(16)).bitwise_or(byte.shl_wrap(8)).bitwise_or(byte),
 					U32.highest,

@@ -169,6 +169,8 @@ ARM7TDMI := {
 			{
 				core : ARM7TDMI,
 				addr : U32,
+				# Surprise, 16/32 bits SRAM R need addr_low in R path as well as lower bits got nuked by alignment
+				addr_low : U8,
 				width : ReqWidth,
 				continuation : ReadContinuation,
 				access_kind : ReqKind,
@@ -182,7 +184,7 @@ ARM7TDMI := {
 				# However for SRAM write it needs low address bit(s) which are nuked by bitwise_and
 				# Thus we have to put this info back as a U8
 				# or else we need to change even more code in param passing & handling
-				# Well no I am NOT doing that.
+				# Well no I am NOT doing that. <- Yes you are.
 				addr_low : U8,
 				width : ReqWidth,
 				val : U32,
@@ -360,7 +362,8 @@ ARM7TDMI := {
 						Ok(
 							R({
 								core: new_cpu,
-								addr: (x.next_addr),
+								addr: x.next_addr.bitwise_and(0xFFFFFFFC),
+								addr_low: x.next_addr.to_u8_wrap().bitwise_and(3),
 								width: W32,
 								continuation: LoadMultiple({
 									..x,
@@ -426,8 +429,8 @@ ARM7TDMI := {
 					Ok(
 						W({
 							core: c,
-							addr: x.next_addr,
-							addr_low: 0,
+							addr: x.next_addr.bitwise_and(0xFFFFFFFC),
+							addr_low: x.next_addr.to_u8_wrap().bitwise_and(3),
 							width: W32,
 							val: val,
 							continuation: WriteMultiple({
@@ -1426,17 +1429,18 @@ arm_single_data_transfer_execute = |op, c| {
 				U32.minus_wrap(base, offset)
 			}
 			raw_addr = if (p_bit) adjusted else base
-			low = raw_addr.to_u8_wrap().bitwise_and(0b11)
-			if (rd == R15 and low != 0) return Err(UNPREDICTABLE)
+			addr_low = raw_addr.to_u8_wrap().bitwise_and(0b11)
+			if (rd == R15 and addr_low != 0) return Err(UNPREDICTABLE)
 			addr = raw_addr.bitwise_and(0xFFFFFFFC)
 			Ok(
 				R({
 					core: c,
 					addr: addr,
+					addr_low,
 					width: W32,
 					continuation: SetRegAndFinish({
 						rd: rd,
-						rot: RotRight(low.times_wrap(8)),
+						rot: RotRight(addr_low.times_wrap(8)),
 						wba: if !(w_bit or !(p_bit)) {
 							NoWriteBack
 						} else if rn == R15 {
@@ -1532,6 +1536,7 @@ arm_single_data_transfer_execute = |op, c| {
 					R({
 						core: c,
 						addr: addr,
+						addr_low: 0,
 						width: W8,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -1569,6 +1574,7 @@ arm_single_data_transfer_execute = |op, c| {
 					R({
 						core: c,
 						addr: addr,
+						addr_low: base.to_u8_wrap().bitwise_and(3),
 						width: W32,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -1603,6 +1609,7 @@ arm_single_data_transfer_execute = |op, c| {
 					R({
 						core: c,
 						addr: addr,
+						addr_low: 0,
 						width: W8,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -1737,6 +1744,7 @@ arm_single_data_swap_execute = |op, c| {
 					R({
 						core: c,
 						addr: bus_addr,
+						addr_low: raw_addr.to_u8_wrap().bitwise_and(3),
 						width: W32,
 						continuation: GetValfromMem({
 							rd: rd,
@@ -1756,6 +1764,7 @@ arm_single_data_swap_execute = |op, c| {
 					R({
 						core: c,
 						addr: bus_addr,
+						addr_low: 0,
 						width: W8,
 						continuation: GetValfromMem({
 							rd: rd,
@@ -1846,7 +1855,8 @@ arm_halfword_data_transfer_execute = |op, c| {
 				Ok(
 					R({
 						core: c,
-						addr: if (odd_addr) addr.bitwise_and(0xFFFF_FFFE) else addr,
+						addr: addr.bitwise_and(0xFFFF_FFFE),
+						addr_low: if (odd_addr) 1 else 0,
 						width: W16,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -1901,6 +1911,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 					R({
 						core: c,
 						addr: addr,
+						addr_low: 0,
 						width: W8,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -1952,6 +1963,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 					R({
 						core: c,
 						addr: addr,
+						addr_low: 0,
 						width: if (odd_addr) W8 else W16,
 						continuation: SetRegAndFinish({
 							rd: rd,
@@ -2076,36 +2088,34 @@ arm_block_data_transfer_execute = |op, c| {
 		} else {
 			U8.to_u32(sharp_reg(op)) * 4
 		}
-		trio = if !p_bit and u_bit {
+		duo = if !p_bit and u_bit {
 			# IA
 			{
 				start_addr: aligned_base,
-				end_addr: U32.plus_wrap(aligned_base, span).minus_wrap(4),
 				wb_addr: base.plus_wrap(span),
 			}
 		} else if p_bit and u_bit {
 			# IB
 			{
 				start_addr: aligned_base.plus_wrap(4),
-				end_addr: aligned_base.plus_wrap(span),
 				wb_addr: base.plus_wrap(span),
 			}
 		} else if !p_bit and !u_bit {
 			# DA
 			{
 				start_addr: aligned_base.minus_wrap(span).plus_wrap(4),
-				end_addr: aligned_base,
 				wb_addr: base.minus_wrap(span),
 			}
 		} else {
 			# DB
 			{
 				start_addr: aligned_base.minus_wrap(span),
-				end_addr: aligned_base.minus_wrap(4),
 				wb_addr: base.minus_wrap(span),
 			}
 		}
-		wba = if (w_bit) WriteBack({ rn: rn, val: trio.wb_addr }) else NoWriteBack
+		wba = if (w_bit) WriteBack({ rn: rn, val: duo.wb_addr }) else NoWriteBack
+		# duo.start_addr is word-aligned; SRAM needs the original low bits on every transfer
+		raw_start = duo.start_addr.bitwise_or(base.bitwise_and(3))
 		match arm_block_data_transfer_decode(op) {
 			LDM => {
 				if s_bit and (mode == User or mode == Sys) {
@@ -2114,11 +2124,12 @@ arm_block_data_transfer_execute = |op, c| {
 					Ok(
 						R({
 							core: c,
-							addr: trio.start_addr,
+							addr: duo.start_addr,
+							addr_low: base.to_u8_wrap().bitwise_and(3),
 							width: W32,
 							continuation: LoadMultiple({
 								mask: mask,
-								next_addr: trio.start_addr.plus_wrap(4),
+								next_addr: raw_start.plus_wrap(4),
 								wba: if rn_included(op) {
 									NoWriteBack # Again, rather than panic, this will just cancel a write back to rn
 								} else {
@@ -2147,8 +2158,8 @@ arm_block_data_transfer_execute = |op, c| {
 					Ok(
 						W({
 							core: c,
-							addr: trio.start_addr,
-							addr_low: 0,
+							addr: duo.start_addr,
+							addr_low: base.to_u8_wrap().bitwise_and(3),
 							width: W32,
 							val: if first_reg == R15 {
 								pc_inc(c.regs.r15, 12)
@@ -2159,7 +2170,7 @@ arm_block_data_transfer_execute = |op, c| {
 							},
 							continuation: WriteMultiple({
 								mask: mask,
-								next_addr: trio.start_addr.plus_wrap(4),
+								next_addr: raw_start.plus_wrap(4),
 								wba: wba,
 								kind: if (!s_bit) CurrentBank else UserBank,
 								isThumb: False,
@@ -2304,19 +2315,15 @@ thumb_push_pop_execute = |op, c| {
 			} else {
 				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32() + (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 15) else 0)
 			}
-			trio = {
-				start_addr: aligned_base,
-				end_addr: U32.plus_wrap(aligned_base, span).minus_wrap(4),
-				wb_addr: base.plus_wrap(span),
-			}
 			Ok(
 				R({
 					core: c,
-					addr: trio.start_addr,
+					addr: aligned_base,
+					addr_low: base.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					continuation: LoadMultiple({
 						mask: mask,
-						next_addr: trio.start_addr.plus_wrap(4),
+						next_addr: base.plus_wrap(4),
 						wba: WriteBack({
 							rn: R13,
 							val: base.plus_wrap(span),
@@ -2337,16 +2344,12 @@ thumb_push_pop_execute = |op, c| {
 				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32() + (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 14) else 0)
 			}
 			first_reg = gpr_from_idx(U32.count_trailing_zero_bits(mask))?
-			trio = {
-				start_addr: aligned_base.minus_wrap(span),
-				end_addr: aligned_base.minus_wrap(4),
-				wb_addr: base.minus_wrap(span),
-			}
+			raw_start = sp.minus_wrap(span) # might be unaligned
 			Ok(
 				W({
 					core: c,
-					addr: trio.start_addr,
-					addr_low: 0,
+					addr: raw_start.bitwise_and(0xFFFF_FFFC),
+					addr_low: raw_start.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					val: if first_reg == R15 {
 						pc_inc(c.regs.r15, 6)
@@ -2355,10 +2358,10 @@ thumb_push_pop_execute = |op, c| {
 					},
 					continuation: WriteMultiple({
 						mask: mask,
-						next_addr: trio.start_addr.plus_wrap(4),
+						next_addr: raw_start.plus_wrap(4),
 						wba: WriteBack({
 							rn: R13,
-							val: base.minus_wrap(span),
+							val: raw_start,
 						}),
 						kind: CurrentBank,
 						isThumb: True,
@@ -2394,11 +2397,7 @@ thumb_block_data_transfer_execute = |op, c| {
 	base = cpu_getReg(rn, c)?
 	aligned_base = (base // 4) * 4
 	span = if (no_reg_selected) 0x40.U32 else U8.to_u32(sharp_reg(op)) * 4
-	trio = {
-		start_addr: aligned_base,
-		end_addr: U32.plus_wrap(aligned_base, span).minus_wrap(4),
-		wb_addr: base.plus_wrap(span),
-	}
+
 	potential_wba = WriteBack({
 		rn: rn,
 		val: base.plus_wrap(span),
@@ -2408,11 +2407,12 @@ thumb_block_data_transfer_execute = |op, c| {
 			Ok(
 				R({
 					core: c,
-					addr: trio.start_addr,
+					addr: aligned_base,
+					addr_low: base.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					continuation: LoadMultiple({
 						mask: mask.to_u32(),
-						next_addr: trio.start_addr.plus_wrap(4),
+						next_addr: base.plus_wrap(4),
 						wba: if (rn_included(op)) NoWriteBack else potential_wba,
 						kind: CurrentBank,
 						isThumb: True,
@@ -2428,8 +2428,8 @@ thumb_block_data_transfer_execute = |op, c| {
 			Ok(
 				W({
 					core: c,
-					addr: trio.start_addr,
-					addr_low: 0,
+					addr: aligned_base,
+					addr_low: base.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					val: if first_reg == R15 {
 						pc_inc(c.regs.r15, 6) # mGBA and nanoBoy all do this
@@ -2438,7 +2438,7 @@ thumb_block_data_transfer_execute = |op, c| {
 					},
 					continuation: WriteMultiple({
 						mask: mask.to_u32(),
-						next_addr: trio.start_addr.plus_wrap(4),
+						next_addr: base.plus_wrap(4),
 						wba: potential_wba,
 						kind: CurrentBank,
 						isThumb: True,
@@ -3009,7 +3009,8 @@ thumb_load_store_immediate_execute = |op, c, t| {
 			Ok(
 				R({
 					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+					addr: addr.bitwise_and(0xFFFF_FFFC),
+					addr_low: addr.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3045,6 +3046,7 @@ thumb_load_store_immediate_execute = |op, c, t| {
 				R({
 					core: c,
 					addr: addr,
+					addr_low: 0,
 					width: W8,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3080,11 +3082,8 @@ thumb_load_store_immediate_execute = |op, c, t| {
 			Ok(
 				R({
 					core: c,
-					addr: if odd_addr {
-						addr.bitwise_and(0xFFFF_FFFE)
-					} else {
-						addr
-					},
+					addr: addr.bitwise_and(0xFFFF_FFFE),
+					addr_low: if (odd_addr) 1 else 0,
 					width: W16,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3132,7 +3131,8 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 			Ok(
 				R({
 					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+					addr: addr.bitwise_and(0xFFFF_FFFC),
+					addr_low: addr.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3149,11 +3149,8 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 			Ok(
 				R({
 					core: c,
-					addr: if odd_addr {
-						addr.bitwise_and(0xFFFF_FFFE)
-					} else {
-						addr
-					},
+					addr: addr.bitwise_and(0xFFFF_FFFE),
+					addr_low: if (odd_addr) 1 else 0,
 					width: W16,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3170,6 +3167,7 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 				R({
 					core: c,
 					addr: addr,
+					addr_low: 0,
 					width: W8,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3186,6 +3184,7 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 				R({
 					core: c,
 					addr: addr,
+					addr_low: 0,
 					width: W8,
 					continuation: SetRegAndFinish({
 						rd: rd,
@@ -3203,6 +3202,7 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 				R({
 					core: c,
 					addr: addr,
+					addr_low: 0,
 					width: if odd_addr {
 						W8
 					} else {
@@ -3283,6 +3283,7 @@ thumb_load_literal_execute = |op, c| {
 		R({
 			core: c,
 			addr: addr,
+			addr_low: 0,
 			width: W32,
 			continuation: SetRegAndFinish({
 				rd: rd,
@@ -3306,7 +3307,8 @@ thumb_load_store_sp_relative_execute = |op, c| {
 		Ok(
 			R({
 				core: c,
-				addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+				addr: addr.bitwise_and(0xFFFF_FFFC),
+				addr_low: addr.to_u8_wrap().bitwise_and(3),
 				width: W32,
 				continuation: SetRegAndFinish({
 					rd: rd,

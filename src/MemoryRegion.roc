@@ -1,20 +1,6 @@
-bits_match : U32, U32, U32 -> Bool
-bits_match = |i, mask, target| {
-	U32.bitwise_and(i, mask) == target
-}
+import Bits
 
-DecodedAddress : {
-	region : MemoryRegion,
-	relative_addr : U32,
-}
-
-dac : MemoryRegion, U32 -> DecodedAddress
-dac = |m, i| {
-	{
-		region: m,
-		relative_addr: i,
-	}
-}
+DecodedAddress : { region : MemoryRegion, relative_addr : U32 }
 
 MemoryRegion := [
 	GamePakRAM,
@@ -41,7 +27,7 @@ MemoryRegion := [
 		} else if 0x4000000 <= addr and addr <= 0x4FFFFFF {
 			dac(
 				IORegs,
-				if bits_match(addr, 0b1111_1111_1111_1100, 0b1000_0000_0000) {
+				if Bits.bits_match_32(addr, 0b1111_1111_1111_1100, 0b1000_0000_0000) {
 					(addr - 0x4000000).mod_by(0x10000)
 				} else {
 					addr - 0x4000000
@@ -50,16 +36,16 @@ MemoryRegion := [
 		} else if 0x5000000 <= addr and addr <= 0x5FFFFFF {
 			dac(PaletteRAM, (addr - 0x5000000).mod_by(0x400))
 		} else if 0x6000000 <= addr and addr <= 0x6FFFFFF {
-			# Bytes 0x06010000 - 0x06017FFF is mirrored from 0x06018000 - 0x0601FFFF.
-			# The entire region from 0x06000000 - 0x06020000 is in turn mirrored every
-			# 0x20000 bytes from 0x06000000 - 0x06FFFFFF.
+			# Bytes 0x6010000 - 0x6017FFF is mirrored from 0x6018000 - 0x601FFFF.
+			# The entire region from 0x6000000 - 0x6020000 is in turn mirrored every
+			# 0x20000 bytes from 0x6000000 - 0x6FFFFFF.
 			# TLDR: [A B C C], 0x20000 long
 			vram_decoder : U32 -> U32
 			vram_decoder = |i| {
 				if i >= 0x6020000 {
 					vram_decoder((i - 0x6020000).mod_by(0x20000) + 0x6000000)
 				} else if i >= 0x6018000 {
-					vram_decoder((i - 0x6018000).mod_by(0x8000) + 0x06010000)
+					vram_decoder((i - 0x6018000).mod_by(0x8000) + 0x6010000)
 				} else {
 					i - 0x6000000
 				}
@@ -80,3 +66,6 @@ MemoryRegion := [
 		}
 	}
 }
+
+dac : MemoryRegion, U32 -> DecodedAddress
+dac = |m, i| { region: m, relative_addr: i }

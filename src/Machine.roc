@@ -401,10 +401,10 @@ walk_memory_execution_state = |before_dma, state| {
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
 				W16 => {
-					inner = io_delay_applied_machine.bus.read16(request.addr, CpuData, cxt)?
+					inner = io_delay_applied_machine.bus.read16(request.addr, request.addr_low, CpuData, cxt)?
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
-				W32 => io_delay_applied_machine.bus.read32(request.addr, CpuData, cxt)?
+				W32 => io_delay_applied_machine.bus.read32(request.addr, request.addr_low, CpuData, cxt)?
 			}
 			raw_val = intermediate.val
 			new_bus = match intermediate.state {
@@ -810,10 +810,10 @@ timed_read = |m, width, addr, req_kind, purpose| {
 			cpu = { ..advanced.cpu, hot: { ..advanced.cpu.hot, gamepak_prefetch: plan.next_prefetch } }
 			intermediate = match width {
 				W16 => {
-					inner = Bus.read16(advanced.bus, addr, purpose, cxt)?
+					inner = Bus.read16(advanced.bus, addr, 0, purpose, cxt)?
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
-				W32 => Bus.read32(advanced.bus, addr, purpose, cxt)?
+				W32 => Bus.read32(advanced.bus, addr, 0, purpose, cxt)?
 			}
 			match intermediate.state {
 				Unchanged => Ok((
