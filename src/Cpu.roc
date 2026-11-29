@@ -19,7 +19,7 @@ Cpu := {
 	get_core : Cpu -> ARM7TDMI
 	get_core = |c| c.hot.core
 
-	data_read_context : ARM7TDMI, CpuTypes.Pipeline, BusSignals -> Bus.ReadContext
+	data_read_context : ARM7TDMI, CpuTypes.Pipeline, BusSignals -> BusTypes.ReadContext
 	data_read_context = |core, pipe, signal| {
 		{
 			open_bus: if ARM7TDMI.is_thumb(core) {
@@ -652,7 +652,7 @@ Cpu := {
 	CpuTypes.FetchState,
 	U32,
 	BusTypes.HalfOrWord,
-	[NonSequential, Sequential],
+	BusTypes.ReqKind,
 	U64 -> Try(
 		CpuTypes.FetchResult(CpuTypes.FetchState),
 		_,
@@ -786,7 +786,7 @@ init_hot = || {
 	}
 }
 
-fetch_cycles : U16, U32, BusTypes.HalfOrWord, [NonSequential, Sequential] -> U64
+fetch_cycles : U16, U32, BusTypes.HalfOrWord, BusTypes.ReqKind -> U64
 fetch_cycles = |wait_cnt, addr, width, req_kind| {
 	if (addr >= 0x4000 and addr < 0x100_0000) 1 else Bus.access_cycles(wait_cnt, BusTypes.to_bus_width(width), addr, req_kind)
 }

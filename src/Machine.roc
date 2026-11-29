@@ -766,7 +766,7 @@ earlier_event = |t1, t2| {
 	}
 }
 
-timed_read : Machine, BusTypes.HalfOrWord, U32, [NonSequential, Sequential], Bus.ReadPurpose -> Try((Machine, U32), _)
+timed_read : Machine, BusTypes.HalfOrWord, U32, BusTypes.ReqKind, BusTypes.ReadPurpose -> Try((Machine, U32), _)
 timed_read = |m, width, addr, req_kind, purpose| {
 	# Should be handled by walk_memory_execution_state() rather than here.
 	if (purpose == CpuData) return Err(MissingCpuReadContext)
@@ -841,13 +841,13 @@ advance_dma_cart_idle = |m, cycles| {
 	Ok({ ..advanced, cpu: { ..advanced.cpu, hot } })
 }
 
-dma_read : Machine, BusTypes.HalfOrWord, U32, [NonSequential, Sequential], Bus.ReadPurpose -> Try((Machine, U32), _)
+dma_read : Machine, BusTypes.HalfOrWord, U32, BusTypes.ReqKind, BusTypes.ReadPurpose -> Try((Machine, U32), _)
 dma_read = |m, width, addr, req_kind, purpose| {
 	aligned_addr = if (width == W16) addr.bitwise_and(0xFFFFFFFE) else addr.bitwise_and(0xFFFFFFFC)
 	timed_read(m, width, aligned_addr, req_kind, purpose) # Machine + read val
 }
 
-timed_write : Machine, BusTypes.HalfOrWord, U32, U32, [NonSequential, Sequential], Bus.WritePurpose -> Try(Machine, _)
+timed_write : Machine, BusTypes.HalfOrWord, U32, U32, BusTypes.ReqKind, BusTypes.WritePurpose -> Try(Machine, _)
 timed_write = |m, width, addr, val, req_kind, purpose| {
 	bus_width = BusTypes.to_bus_width(width)
 	cycles_needed = Bus.base_access_cycles(m.bus, bus_width, addr, req_kind)
@@ -861,7 +861,7 @@ timed_write = |m, width, addr, val, req_kind, purpose| {
 }
 
 # Write one DMA unit and complete it using the post-write register state, saves RC and memcpy :)
-finish_dma_write : Machine, BusTypes.HalfOrWord, U32, U32, [NonSequential, Sequential], U8 -> Try(Machine, _)
+finish_dma_write : Machine, BusTypes.HalfOrWord, U32, U32, BusTypes.ReqKind, U8 -> Try(Machine, _)
 finish_dma_write = |m, width, addr, val, req_kind, selection| {
 	aligned_addr = if (width == W16) addr.bitwise_and(0xFFFFFFFE) else addr.bitwise_and(0xFFFFFFFC)
 	bus_width = BusTypes.to_bus_width(width)
@@ -916,7 +916,7 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 	)
 }
 
-dma_transfer_selected : Machine, U8, DmaRegs.Reg, BusTypes.HalfOrWord, [NonSequential, Sequential], [NonSequential, Sequential] -> Try(Machine, _)
+dma_transfer_selected : Machine, U8, DmaRegs.Reg, BusTypes.HalfOrWord, BusTypes.ReqKind, BusTypes.ReqKind -> Try(Machine, _)
 dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind| {
 	DmaRegs.validate_transfer(reg, selection, Starting)?
 	(after_read_m, val) = if reg.source_addr < 0x2000000 {
@@ -969,7 +969,7 @@ dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind
 	)
 }
 
-dma_transfer_unit : Machine, [NonSequential, Sequential], [NonSequential, Sequential] -> Try(Machine, _)
+dma_transfer_unit : Machine, BusTypes.ReqKind, BusTypes.ReqKind -> Try(Machine, _)
 dma_transfer_unit = |m, req_read_kind, req_write_kind| {
 	if m.power_state == Stopped {
 		Ok(m)
@@ -1051,7 +1051,7 @@ deal_with_dma = |m| {
 }
 
 # Turns out ARM 7 of GBA is a 3 level pipeline
-fetch_opcode : Machine, U32, BusTypes.HalfOrWord, [NonSequential, Sequential] -> Try((Machine, CpuTypes.FetchedCode), _)
+fetch_opcode : Machine, U32, BusTypes.HalfOrWord, BusTypes.ReqKind -> Try((Machine, CpuTypes.FetchedCode), _)
 fetch_opcode = |m, addr, width, req_kind| {
 	if addr >= 0x4000 and addr < 0x100_0000 { # Unmapped reigon right after BIOS
 		alignment = if (width == W16) 2 else 4
@@ -1090,12 +1090,7 @@ reload_pipeline = |m| {
 # CPU and its PC are unchanged
 take_opcode : Machine -> Try((Machine, CpuTypes.FetchedCode), _)
 take_opcode = |m| {
-	take_ready_opcode : Machine,
-	{
-		first : CpuTypes.FetchedCode,
-		second : CpuTypes.FetchedCode,
-		access_kind : [NonSequential, Sequential],
-	} -> Try((Machine, CpuTypes.FetchedCode), _)
+	take_ready_opcode : Machine, CpuTypes.ReadyPipeline -> Try((Machine, CpuTypes.FetchedCode), _)
 	take_ready_opcode = |give_machine, x| {
 		first = x.first
 		second = x.second

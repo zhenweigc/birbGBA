@@ -47,16 +47,6 @@ Bus := {
 		keyinputs : U16,
 	}
 
-	ReadPurpose : [Fetch, CpuData, Dma(U8)]
-
-	ReadContext : {
-		open_bus : [None, Value(U32)],
-		bios_latch : [None, BIOS(U32)],
-		bios_readable : Bool,
-	}
-
-	WritePurpose : [CpuData, Dma(U8)]
-
 	init : List(U8), List(U8), Save -> Try(Bus, [ROMSizeTooLarge, InvalidBIOSSize])
 	init = |bios, rom, save| {
 		if rom.len() > 0x02000000 {
@@ -112,7 +102,7 @@ Bus := {
 	set_sram_info : Bus, { time : U64, ecc : List(U8) } -> Bus
 	set_sram_info = |bus, saved| { ..bus, save: Save.mark_saved(bus.save, Some(saved)) }
 
-	read_bios_word : List(U8), U32, ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
+	read_bios_word : List(U8), U32, BusTypes.ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
 	read_bios_word = |bios, addr, cxt| {
 		if (cxt.bios_readable) return read_le32(bios, addr.bitwise_and(0xFFFFFFFC))
 		match cxt.bios_latch { # Basically it will be a No, and it is time to return the previous val
@@ -123,7 +113,7 @@ Bus := {
 
 	read8 : Bus,
 	U32,
-	ReadContext -> Try(
+	BusTypes.ReadContext -> Try(
 		ReadResult(U8, Bus),
 		[
 			OutOfBounds,
@@ -189,7 +179,7 @@ Bus := {
 		Ok({ val: val, state: state, signal: BusSignals.record_read8(after_bios, addr, val) })
 	}
 
-	read_view8 : MemoryView, U32, ReadContext -> Try(ViewReadResult(U8), _)
+	read_view8 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U8), _)
 	read_view8 = |mv, addr, cxt| {
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
 		(device_val, device_mask, bios_latch_update) = match region {
@@ -313,8 +303,8 @@ Bus := {
 	read16 : Bus,
 	U32,
 	U8,
-	ReadPurpose,
-	ReadContext -> Try(
+	BusTypes.ReadPurpose,
+	BusTypes.ReadContext -> Try(
 		ReadResult(U16, Bus),
 		[
 			OutOfBounds,
@@ -398,7 +388,7 @@ Bus := {
 		Ok({ val: val, state: state, signal: BusSignals.record_read16(after_bios, purpose, addr, val) })
 	}
 
-	read_view16 : MemoryView, U32, ReadContext -> Try(ViewReadResult(U16), _)
+	read_view16 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U16), _)
 	read_view16 = |mv, addr, cxt| {
 		if (addr.mod_by(2) == 1) return Err(MisalignedAddress(addr))
 		if (hits_eeprom(mv.eeprom_window_base, addr)) return Ok(NeedsSlow)
@@ -449,7 +439,7 @@ Bus := {
 	U32,
 	U8,
 	U16,
-	WritePurpose -> Try(
+	BusTypes.WritePurpose -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -528,8 +518,8 @@ Bus := {
 	read32 : Bus,
 	U32,
 	U8,
-	ReadPurpose,
-	ReadContext -> Try(
+	BusTypes.ReadPurpose,
+	BusTypes.ReadContext -> Try(
 		ReadResult(U32, Bus),
 		[
 			OutOfBounds,
@@ -599,7 +589,7 @@ Bus := {
 		Ok({ val: val, state: state, signal: BusSignals.record_read32(after_bios, purpose, addr, val) })
 	}
 
-	read_view32 : MemoryView, U32, ReadContext -> Try(ViewReadResult(U32), _)
+	read_view32 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U32), _)
 	read_view32 = |mv, addr, cxt| {
 		if (addr.mod_by(4) > 0) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
@@ -651,7 +641,7 @@ Bus := {
 	U32,
 	U8,
 	U32,
-	WritePurpose -> Try(
+	BusTypes.WritePurpose -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -781,7 +771,7 @@ Bus := {
 	# Stolen from mGBA and NoCashGBA author's tech manual
 	# https://mgba-emu.github.io/gbatek/gba.html#gbamemorymap
 	# https://mgba-emu.github.io/gbatek/gba.html#gbasystemcontrol
-	access_cycles : U16, BusTypes.Width, U32, [NonSequential, Sequential] -> U64
+	access_cycles : U16, BusTypes.Width, U32, BusTypes.ReqKind -> U64
 	access_cycles = |wait_cnt, width, addr, kind| {
 		region = MemoryRegion.memory_map_decode(addr).region
 		match region {
@@ -826,7 +816,7 @@ Bus := {
 		}
 	}
 
-	base_access_cycles : Bus, BusTypes.Width, U32, [NonSequential, Sequential] -> U64
+	base_access_cycles : Bus, BusTypes.Width, U32, BusTypes.ReqKind -> U64
 	base_access_cycles = |bus, width, addr, kind| {
 		wait_cnt = SystemRegs.get_waitcnt(bus.io_regs.system)
 		access_cycles(wait_cnt, width, addr, kind)

@@ -33,7 +33,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val.to_u32()), access_kind: CpuData(Write, W8) }
 	}
 
-	record_read16 : BusSignals, [Fetch, CpuData, Dma(U8)], U32, U16 -> BusSignals
+	record_read16 : BusSignals, BusTypes.ReadPurpose, U32, U16 -> BusSignals
 	record_read16 = |old, purpose, addr, val| {
 		kind = match purpose {
 			Fetch => return {
@@ -48,7 +48,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val.to_u32()), access_kind: kind }
 	}
 
-	record_write16 : BusSignals, [CpuData, Dma(U8)], U32, U16 -> BusSignals
+	record_write16 : BusSignals, BusTypes.WritePurpose, U32, U16 -> BusSignals
 	record_write16 = |old, purpose, addr, val| {
 		{
 			..old,
@@ -60,7 +60,7 @@ BusSignals :: {
 		}
 	}
 
-	record_read32 : BusSignals, [Fetch, CpuData, Dma(U8)], U32, U32 -> BusSignals
+	record_read32 : BusSignals, BusTypes.ReadPurpose, U32, U32 -> BusSignals
 	record_read32 = |old, purpose, addr, val| {
 		kind = match purpose {
 			Fetch => return {
@@ -75,7 +75,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val), access_kind: kind }
 	}
 
-	record_write32 : BusSignals, [CpuData, Dma(U8)], U32, U32 -> BusSignals
+	record_write32 : BusSignals, BusTypes.WritePurpose, U32, U32 -> BusSignals
 	record_write32 = |old, purpose, addr, val| {
 		{
 			..old,
