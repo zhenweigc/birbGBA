@@ -397,14 +397,16 @@ walk_memory_execution_state = |before_dma, state| {
 			)
 			intermediate = match request.width {
 				W8 => {
-					inner = io_delay_applied_machine.bus.read8(request.addr, cxt)?
+					inner =
+						io_delay_applied_machine.bus.read8(request.addr, request.access_kind, cxt)?
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
 				W16 => {
-					inner = io_delay_applied_machine.bus.read16(request.addr, request.addr_low, CpuData, cxt)?
+					inner =
+						io_delay_applied_machine.bus.read16(request.addr, request.addr_low, CpuData, request.access_kind, cxt)?
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
-				W32 => io_delay_applied_machine.bus.read32(request.addr, request.addr_low, CpuData, cxt)?
+				W32 => io_delay_applied_machine.bus.read32(request.addr, request.addr_low, CpuData, request.access_kind, cxt)?
 			}
 			raw_val = intermediate.val
 			new_bus = match intermediate.state {
@@ -444,9 +446,21 @@ walk_memory_execution_state = |before_dma, state| {
 				io_delay_applied_machine.bus
 			} else {
 				match request.width {
-					W8 => io_delay_applied_machine.bus.write8(request.addr, request.val.to_u8_wrap())?
-					W16 => io_delay_applied_machine.bus.write16(request.addr, request.addr_low, request.val.to_u16_wrap(), CpuData)?
-					W32 => io_delay_applied_machine.bus.write32(request.addr, request.addr_low, request.val, CpuData)?
+					W8 => io_delay_applied_machine.bus.write8(request.addr, request.val.to_u8_wrap(), request.access_kind)?
+					W16 => io_delay_applied_machine.bus.write16(
+						request.addr,
+						request.addr_low,
+						request.val.to_u16_wrap(),
+						CpuData,
+						request.access_kind,
+					)?
+					W32 => io_delay_applied_machine.bus.write32(
+						request.addr,
+						request.addr_low,
+						request.val,
+						CpuData,
+						request.access_kind,
+					)?
 				}
 			}
 			scheduled_dma_rgs =
@@ -810,10 +824,10 @@ timed_read = |m, width, addr, req_kind, purpose| {
 			cpu = { ..advanced.cpu, hot: { ..advanced.cpu.hot, gamepak_prefetch: plan.next_prefetch } }
 			intermediate = match width {
 				W16 => {
-					inner = Bus.read16(advanced.bus, addr, 0, purpose, cxt)?
+					inner = Bus.read16(advanced.bus, addr, 0, purpose, req_kind, cxt)?
 					{ val: inner.val.to_u32(), state: inner.state, signal: inner.signal }
 				}
-				W32 => Bus.read32(advanced.bus, addr, 0, purpose, cxt)?
+				W32 => Bus.read32(advanced.bus, addr, 0, purpose, req_kind, cxt)?
 			}
 			match intermediate.state {
 				Unchanged => Ok((
@@ -853,8 +867,8 @@ timed_write = |m, width, addr, val, req_kind, purpose| {
 	cycles_needed = Bus.base_access_cycles(m.bus, bus_width, addr, req_kind)
 	advanced = Machine.advance_to(m, m.now + cycles_needed)?
 	new_bus = match width {
-		W16 => Bus.write16(advanced.bus, addr, 0, val.to_u16_wrap(), purpose)?
-		W32 => Bus.write32(advanced.bus, addr, 0, val, purpose)?
+		W16 => Bus.write16(advanced.bus, addr, 0, val.to_u16_wrap(), purpose, req_kind)?
+		W32 => Bus.write32(advanced.bus, addr, 0, val, purpose, req_kind)?
 	}
 	new_dma_rgs = DmaRegs.schedule_pending(new_bus.io_regs.dmas, advanced.now)
 	Ok({ ..advanced, bus: { ..new_bus, io_regs: { ..new_bus.io_regs, dmas: new_dma_rgs } } })
@@ -881,8 +895,8 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 		|advanced| {
 			before_waitcnt = SystemRegs.get_waitcnt(advanced.bus.io_regs.system)
 			new_bus = match width {
-				W16 => Bus.write16(advanced.bus, aligned_addr, 0, val.to_u16_wrap(), Dma(selection))?
-				W32 => Bus.write32(advanced.bus, aligned_addr, 0, val, Dma(selection))?
+				W16 => Bus.write16(advanced.bus, aligned_addr, 0, val.to_u16_wrap(), Dma(selection), req_kind)?
+				W32 => Bus.write32(advanced.bus, aligned_addr, 0, val, Dma(selection), req_kind)?
 			}
 			scheduled_serials_rgs = if aligned_addr == 0x04000128 {
 				SerialRegs.schedule_pending(new_bus.io_regs.serials, advanced.now)

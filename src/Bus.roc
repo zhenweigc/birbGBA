@@ -17,7 +17,7 @@ ReadResult(val_type, type) : {
 
 ViewReadResult(val_type) : [
 	NeedsSlow,
-	Value({ val : val_type, bios_latch_update : [Unchanged, Updated(U32)] }),
+	Value({ val : val_type, latch_update : BusSignals.LatchUpdate }),
 ]
 
 Bus := {
@@ -113,6 +113,7 @@ Bus := {
 
 	read8 : Bus,
 	U32,
+	BusTypes.ReqKind,
 	BusTypes.ReadContext -> Try(
 		ReadResult(U8, Bus),
 		[
@@ -122,9 +123,9 @@ Bus := {
 			MissingOpenBus,
 		],
 	)
-	read8 = |bus, addr, cxt| {
+	read8 = |bus, addr, req_kind, cxt| {
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, state, bios_latch_update) = match region {
+		(device_val, device_mask, state, latch_update) = match region {
 			CPUExternalRAM => ((bus.ewram).get(U32.to_u64(relative_addr))?, U8.highest, Unchanged, Unchanged)
 			CPUInternalRAM => ((bus.iwram).get(U32.to_u64(relative_addr))?, U8.highest, Unchanged, Unchanged)
 			PaletteRAM => ((bus.paletteram).get(U32.to_u64(relative_addr))?, U8.highest, Unchanged, Unchanged)
@@ -138,22 +139,26 @@ Bus := {
 			}
 			OAM => ((bus.oam).get(U32.to_u64(relative_addr))?, U8.highest, Unchanged, Unchanged)
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
-				(
-					if relative_addr.to_u64() + 1 <= bus.gamepak_rom.len() {
-						(bus.gamepak_rom).get(relative_addr.to_u64())?
-					} else {
-						addr.shr_wrap(1 + (if (addr.mod_by(2) == 0) 0 else 8)).to_u8_wrap()
-					},
-					U8.highest,
-					Unchanged,
-					Unchanged,
-				)
+				match bus.save {
+					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
+						(next_chip, bit) = EEPROM.read16(chip)?
+						byte = if (addr.is_odd()) 0 else bit.to_u8_wrap()
+						(byte, U8.highest, Updated(Box.box({ ..bus, save: EEPROM(next_chip) })), Unchanged)
+					}
+					_ => {
+						source =
+							BusSignals.rom_source(bus.signal, True, req_kind)
+						rom_read =
+							read_gamepak_rom(bus.gamepak_rom, addr, W8, source)?
+						(rom_read.val.to_u8_wrap(), U8.highest, Unchanged, RomNext(rom_read.next_offset))
+					}
+				}
 			}
 			SystemROM => {
 				word = read_bios_word(bus.bios, relative_addr, cxt)?
 				offset = addr.to_u8_wrap().bitwise_and(0b11) * 8
 				value = word.shr_wrap(offset).to_u8_wrap()
-				(value, U8.highest, Unchanged, if (cxt.bios_readable) Updated(word) else Unchanged)
+				(value, U8.highest, Unchanged, if (cxt.bios_readable) BiosLatch(word) else Unchanged)
 			}
 			IORegs => {
 				intermediate = IoRegs.read8(bus.io_regs, relative_addr)?
@@ -172,17 +177,20 @@ Bus := {
 		}
 		shift = addr.to_u8_wrap().bitwise_and(0b11) * 8
 		val = resolve_read8(device_val, device_mask, cxt.open_bus, shift)?
-		after_bios = match bios_latch_update {
-			Unchanged => bus.signal
-			Updated(word) => BusSignals.set_bios_latch(bus.signal, word)
-		}
-		Ok({ val: val, state: state, signal: BusSignals.record_read8(after_bios, addr, val) })
+		after_latch = BusSignals.apply_latch_update(bus.signal, latch_update)
+		Ok({ val, state, signal: BusSignals.record_read8(after_latch, addr, val) })
 	}
 
-	read_view8 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U8), _)
-	read_view8 = |mv, addr, cxt| {
+	read_view8 : MemoryView,
+	U32,
+	BusSignals.RomSource,
+	BusTypes.ReadContext -> Try(
+		ViewReadResult(U8),
+		_,
+	)
+	read_view8 = |mv, addr, source, cxt| {
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, bios_latch_update) = match region {
+		(device_val, device_mask, latch_update) = match region {
 			CPUExternalRAM => ((mv.ewram).get(relative_addr.to_u64())?, U8.highest, Unchanged)
 			CPUInternalRAM => ((mv.iwram).get(relative_addr.to_u64())?, U8.highest, Unchanged)
 			PaletteRAM => ((mv.paletteram).get(relative_addr.to_u64())?, U8.highest, Unchanged)
@@ -196,21 +204,16 @@ Bus := {
 			}
 			OAM => ((mv.oam).get(relative_addr.to_u64())?, U8.highest, Unchanged)
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
-				(
-					if relative_addr.to_u64() + 1 <= mv.gamepak_rom.len() {
-						(mv.gamepak_rom).get(relative_addr.to_u64())?
-					} else {
-						addr.shr_wrap(1 + (if (addr.mod_by(2) == 0) 0 else 8)).to_u8_wrap()
-					},
-					U8.highest,
-					Unchanged,
-				)
+				if (hits_eeprom(mv.eeprom_window_base, addr)) return Ok(NeedsSlow)
+				rom_read =
+					read_gamepak_rom(mv.gamepak_rom, addr, W8, source)?
+				(rom_read.val.to_u8_wrap(), U8.highest, RomNext(rom_read.next_offset))
 			}
 			SystemROM => {
 				word = read_bios_word(mv.bios, relative_addr, cxt)?
 				offset = addr.to_u8_wrap().bitwise_and(0b11) * 8
 				value = word.shr_wrap(offset).to_u8_wrap()
-				(value, U8.highest, if (cxt.bios_readable) Updated(word) else Unchanged)
+				(value, U8.highest, if (cxt.bios_readable) BiosLatch(word) else Unchanged)
 			}
 			IORegs if relative_addr == 0x130 or relative_addr == 0x131 =>
 				(mv.keyinputs.shr_wrap(relative_addr.bitwise_and(0b1).to_u8_wrap().times(8)).to_u8_wrap(), U8.highest, Unchanged)
@@ -224,16 +227,17 @@ Bus := {
 		}
 		shift = addr.to_u8_wrap().bitwise_and(0b11) * 8
 		val = resolve_read8(device_val, device_mask, cxt.open_bus, shift)?
-		Ok(Value({ val, bios_latch_update }))
+		Ok(Value({ val, latch_update }))
 	}
 
 	write8 : Bus,
 	U32,
-	U8 -> Try(
+	U8,
+	BusTypes.ReqKind -> Try(
 		Bus,
 		[OutOfBounds, UnsupportedIORegOffset(U32)],
 	)
-	write8 = |bus, addr, cxt| {
+	write8 = |bus, addr, cxt, req_kind| {
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
 		new_signal = BusSignals.record_write8(bus.signal, addr, cxt)
 		match region {
@@ -288,7 +292,17 @@ Bus := {
 				}
 			}
 			OAM => Ok({ ..bus, signal: new_signal }) # GBAtek explicitly said no 1byte write
-			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => Ok({ ..bus, signal: new_signal })
+			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
+				match bus.save {
+					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) =>
+						Ok({ ..bus, save: EEPROM(EEPROM.write16(chip, cxt.to_u16())?), signal: new_signal })
+					_ => {
+						update =
+							BusSignals.rom_write_latch_update(bus.signal, addr, CpuData, req_kind)
+						Ok({ ..bus, signal: BusSignals.apply_latch_update(new_signal, update) })
+					}
+				}
+			}
 			SystemROM => Ok({ ..bus, signal: new_signal })
 			IORegs => Ok({
 				..bus,
@@ -304,6 +318,7 @@ Bus := {
 	U32,
 	U8,
 	BusTypes.ReadPurpose,
+	BusTypes.ReqKind,
 	BusTypes.ReadContext -> Try(
 		ReadResult(U16, Bus),
 		[
@@ -314,10 +329,10 @@ Bus := {
 			MissingOpenBus,
 		],
 	)
-	read16 = |bus, addr, addr_low, purpose, cxt| {
+	read16 = |bus, addr, addr_low, purpose, req_kind, cxt| {
 		if (addr.mod_by(2) == 1) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, state, bios_latch_update) = match region {
+		(device_val, device_mask, state, latch_update) = match region {
 			CPUExternalRAM => (read_le16(bus.ewram, relative_addr)?, U16.highest, Unchanged, Unchanged)
 			CPUInternalRAM => (read_le16(bus.iwram, relative_addr)?, U16.highest, Unchanged, Unchanged)
 			PaletteRAM => (read_le16(bus.paletteram, relative_addr)?, U16.highest, Unchanged, Unchanged)
@@ -342,14 +357,11 @@ Bus := {
 						)
 					}
 					_ => {
-						value = if relative_addr.to_u64() + 2 <= bus.gamepak_rom.len() {
-							read_le16(bus.gamepak_rom, relative_addr)?
-						} else {
-							# Out of bound addr -> ROM will not WB value
-							# So the CPU will just read the low 16 bits of Halfword addr back.
-							addr.shr_wrap(1).to_u16_wrap()
-						}
-						(value, U16.highest, Unchanged, Unchanged)
+						source =
+							BusSignals.rom_source(bus.signal, purpose == Fetch or purpose == CpuData, req_kind)
+						rom_read =
+							read_gamepak_rom(bus.gamepak_rom, addr, W16, source)?
+						(rom_read.val.to_u16_wrap(), U16.highest, Unchanged, RomNext(rom_read.next_offset))
 					}
 				}
 			}
@@ -357,7 +369,7 @@ Bus := {
 				word = read_bios_word(bus.bios, relative_addr, cxt)?
 				offset = addr.to_u8_wrap().bitwise_and(0b10) * 8
 				value = word.shr_wrap(offset).to_u16_wrap()
-				(value, U16.highest, Unchanged, if (cxt.bios_readable) Updated(word) else Unchanged)
+				(value, U16.highest, Unchanged, if (cxt.bios_readable) BiosLatch(word) else Unchanged)
 			}
 			IORegs => {
 				intermediate = IoRegs.read16(bus.io_regs, relative_addr)?
@@ -381,19 +393,21 @@ Bus := {
 		}
 		shift = addr.to_u8_wrap().bitwise_and(2) * 8
 		val = resolve_read16(device_val, device_mask, cxt.open_bus, shift)?
-		after_bios = match bios_latch_update {
-			Unchanged => bus.signal
-			Updated(word) => BusSignals.set_bios_latch(bus.signal, word)
-		}
-		Ok({ val: val, state: state, signal: BusSignals.record_read16(after_bios, purpose, addr, val) })
+		after_latch = BusSignals.apply_latch_update(bus.signal, latch_update)
+		Ok({ val: val, state: state, signal: BusSignals.record_read16(after_latch, purpose, addr, val) })
 	}
 
-	read_view16 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U16), _)
-	read_view16 = |mv, addr, cxt| {
+	read_view16 : MemoryView,
+	U32,
+	BusSignals.RomSource,
+	BusTypes.ReadContext -> Try(
+		ViewReadResult(U16),
+		_,
+	)
+	read_view16 = |mv, addr, source, cxt| {
 		if (addr.mod_by(2) == 1) return Err(MisalignedAddress(addr))
-		if (hits_eeprom(mv.eeprom_window_base, addr)) return Ok(NeedsSlow)
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, bios_latch_update) = match region {
+		(device_val, device_mask, latch_update) = match region {
 			CPUExternalRAM => (read_le16(mv.ewram, relative_addr)?, U16.highest, Unchanged)
 			CPUInternalRAM => (read_le16(mv.iwram, relative_addr)?, U16.highest, Unchanged)
 			PaletteRAM => (read_le16(mv.paletteram, relative_addr)?, U16.highest, Unchanged)
@@ -407,19 +421,16 @@ Bus := {
 			}
 			OAM => (read_le16(mv.oam, relative_addr)?, U16.highest, Unchanged)
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
-				if relative_addr.to_u64() + 2 <= mv.gamepak_rom.len() {
-					(read_le16(mv.gamepak_rom, relative_addr)?, U16.highest, Unchanged)
-				} else {
-					# Out of bound addr -> ROM will not WB value
-					# So the CPU will just read the low 16 bits of Halfword addr back.
-					(addr.shr_wrap(1).to_u16_wrap(), U16.highest, Unchanged)
-				}
+				if (hits_eeprom(mv.eeprom_window_base, addr)) return Ok(NeedsSlow)
+				rom_read =
+					read_gamepak_rom(mv.gamepak_rom, addr, W16, source)?
+				(rom_read.val.to_u16_wrap(), U16.highest, RomNext(rom_read.next_offset))
 			}
 			SystemROM => {
 				word = read_bios_word(mv.bios, relative_addr, cxt)?
 				offset = addr.to_u8_wrap().bitwise_and(0b10) * 8
 				value = word.shr_wrap(offset).to_u16_wrap()
-				(value, U16.highest, if (cxt.bios_readable) Updated(word) else Unchanged)
+				(value, U16.highest, if (cxt.bios_readable) BiosLatch(word) else Unchanged)
 			}
 			IORegs if relative_addr == 0x130 => (mv.keyinputs, U16.highest, Unchanged) # No point of exiting fast path for keys
 			IORegs => {
@@ -432,14 +443,15 @@ Bus := {
 		}
 		shift = addr.to_u8_wrap().bitwise_and(2) * 8
 		val = resolve_read16(device_val, device_mask, cxt.open_bus, shift)?
-		Ok(Value({ val, bios_latch_update }))
+		Ok(Value({ val, latch_update }))
 	}
 
 	write16 : Bus,
 	U32,
 	U8,
 	U16,
-	BusTypes.WritePurpose -> Try(
+	BusTypes.WritePurpose,
+	BusTypes.ReqKind -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -447,7 +459,7 @@ Bus := {
 			UnsupportedIORegOffset(U32),
 		],
 	)
-	write16 = |bus, addr, addr_low, cxt, purpose| {
+	write16 = |bus, addr, addr_low, cxt, purpose, req_kind| {
 		if (addr.mod_by(2) == 1) return Err(MisalignedAddress(addr))
 		new_signal = BusSignals.record_write16(bus.signal, purpose, addr, cxt)
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
@@ -488,7 +500,12 @@ Bus := {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) =>
 						Ok({ ..bus, save: EEPROM(EEPROM.write16(chip, cxt)?), signal: new_signal })
-					_ => Ok({ ..bus, signal: new_signal })
+					_ => {
+						update =
+							BusSignals.rom_write_latch_update(bus.signal, addr, purpose, req_kind)
+						Ok({ ..bus, signal: BusSignals.apply_latch_update(new_signal, update) })
+					}
+
 				}
 			}
 			SystemROM => Ok({ ..bus, signal: new_signal })
@@ -519,6 +536,7 @@ Bus := {
 	U32,
 	U8,
 	BusTypes.ReadPurpose,
+	BusTypes.ReqKind,
 	BusTypes.ReadContext -> Try(
 		ReadResult(U32, Bus),
 		[
@@ -529,37 +547,43 @@ Bus := {
 			MissingBIOSLatch,
 		],
 	)
-	read32 = |bus, addr, addr_low, purpose, cxt| {
+	read32 = |bus, addr, addr_low, purpose, req_kind, cxt| {
 		if (addr.mod_by(4) > 0) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, state) = match region {
-			CPUExternalRAM => (read_le32(bus.ewram, relative_addr)?, U32.highest, Unchanged)
-			CPUInternalRAM => (read_le32(bus.iwram, relative_addr)?, U32.highest, Unchanged)
-			PaletteRAM => (read_le32(bus.paletteram, relative_addr)?, U32.highest, Unchanged)
+		(device_val, device_mask, state, latch_update) = match region {
+			CPUExternalRAM => (read_le32(bus.ewram, relative_addr)?, U32.highest, Unchanged, Unchanged)
+			CPUInternalRAM => (read_le32(bus.iwram, relative_addr)?, U32.highest, Unchanged, Unchanged)
+			PaletteRAM => (read_le32(bus.paletteram, relative_addr)?, U32.highest, Unchanged, Unchanged)
 			VRAM => {
 				mode = DisplayRegs.get_bg_mode(bus.io_regs.display)
 				if is_vram_hole(mode, addr) {
-					(0, U32.highest, Unchanged)
+					(0, U32.highest, Unchanged, Unchanged)
 				} else {
-					(read_le32(bus.vram, relative_addr)?, U32.highest, Unchanged)
+					(read_le32(bus.vram, relative_addr)?, U32.highest, Unchanged, Unchanged)
 				}
 			}
-			OAM => (read_le32(bus.oam, relative_addr)?, U32.highest, Unchanged)
+			OAM => (read_le32(bus.oam, relative_addr)?, U32.highest, Unchanged, Unchanged)
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
-				(
-					if relative_addr.to_u64() + 4 <= bus.gamepak_rom.len() {
-						read_le32(bus.gamepak_rom, relative_addr)?
-					} else {
-						half = addr.shr_wrap(1)
-						lo = half.bitwise_and(0xFFFF)
-						hi = half.plus_wrap(1)
-						hi.shl_wrap(16).bitwise_or(lo)
-					},
-					U32.highest,
-					Unchanged,
-				)
+				match bus.save {
+					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
+						(after_lo, lo) = EEPROM.read16(chip)?
+						(after_hi, hi) = EEPROM.read16(after_lo)?
+						word = hi.to_u32().shl_wrap(16).bitwise_or(lo.to_u32())
+						(word, U32.highest, Updated(Box.box({ ..bus, save: EEPROM(after_hi) })), Unchanged)
+					}
+					_ => {
+						source =
+							BusSignals.rom_source(bus.signal, purpose == Fetch or purpose == CpuData, req_kind)
+						rom_read =
+							read_gamepak_rom(bus.gamepak_rom, addr, W32, source)?
+						(rom_read.val, U32.highest, Unchanged, RomNext(rom_read.next_offset))
+					}
+				}
 			}
-			SystemROM => (read_bios_word(bus.bios, relative_addr, cxt)?, U32.highest, Unchanged)
+			SystemROM => {
+				value = read_bios_word(bus.bios, relative_addr, cxt)?
+				(value, U32.highest, Unchanged, if (cxt.bios_readable) BiosLatch(value) else Unchanged)
+			}
 			IORegs => {
 				intermediate = IoRegs.read32(bus.io_regs, relative_addr)?
 				(
@@ -569,6 +593,7 @@ Bus := {
 						Unchanged => Unchanged
 						Updated(x) => Updated(Box.box({ ..bus, io_regs: x }))
 					},
+					Unchanged,
 				)
 			}
 			GamePakRAM => {
@@ -577,23 +602,27 @@ Bus := {
 					byte.shl_wrap(24).bitwise_or(byte.shl_wrap(16)).bitwise_or(byte.shl_wrap(8)).bitwise_or(byte),
 					U32.highest,
 					Unchanged,
+					Unchanged,
 				)
 			}
-			Unused => (0, 0, Unchanged)
+			Unused => (0, 0, Unchanged, Unchanged)
 		}
 		val = resolve_read32(device_val, device_mask, cxt.open_bus)?
-		after_bios = match region {
-			SystemROM if cxt.bios_readable => BusSignals.set_bios_latch(bus.signal, val)
-			_ => bus.signal
-		}
-		Ok({ val: val, state: state, signal: BusSignals.record_read32(after_bios, purpose, addr, val) })
+		after_latch = BusSignals.apply_latch_update(bus.signal, latch_update)
+		Ok({ val, state, signal: BusSignals.record_read32(after_latch, purpose, addr, val) })
 	}
 
-	read_view32 : MemoryView, U32, BusTypes.ReadContext -> Try(ViewReadResult(U32), _)
-	read_view32 = |mv, addr, cxt| {
+	read_view32 : MemoryView,
+	U32,
+	BusSignals.RomSource,
+	BusTypes.ReadContext -> Try(
+		ViewReadResult(U32),
+		_,
+	)
+	read_view32 = |mv, addr, source, cxt| {
 		if (addr.mod_by(4) > 0) return Err(MisalignedAddress(addr))
 		{ region, relative_addr } = MemoryRegion.memory_map_decode(addr)
-		(device_val, device_mask, bios_latch_update) = match region {
+		(device_val, device_mask, latch_update) = match region {
 			CPUExternalRAM => (read_le32(mv.ewram, relative_addr)?, U32.highest, Unchanged)
 			CPUInternalRAM => (read_le32(mv.iwram, relative_addr)?, U32.highest, Unchanged)
 			PaletteRAM => (read_le32(mv.paletteram, relative_addr)?, U32.highest, Unchanged)
@@ -607,22 +636,14 @@ Bus := {
 			}
 			OAM => (read_le32(mv.oam, relative_addr)?, U32.highest, Unchanged)
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
-				(
-					if relative_addr.to_u64() + 4 <= mv.gamepak_rom.len() {
-						read_le32(mv.gamepak_rom, relative_addr)?
-					} else {
-						half = addr.shr_wrap(1)
-						lo = half.bitwise_and(0xFFFF)
-						hi = half.plus_wrap(1)
-						hi.shl_wrap(16).bitwise_or(lo)
-					},
-					U32.highest,
-					Unchanged,
-				)
+				if (hits_eeprom(mv.eeprom_window_base, addr)) return Ok(NeedsSlow)
+				rom_read =
+					read_gamepak_rom(mv.gamepak_rom, addr, W32, source)?
+				(rom_read.val, U32.highest, RomNext(rom_read.next_offset))
 			}
 			SystemROM => { # That's right, if not readable openbus kicks in with its latch
 				word = read_bios_word(mv.bios, relative_addr, cxt)?
-				(word, U32.highest, if (cxt.bios_readable) Updated(word) else Unchanged)
+				(word, U32.highest, if (cxt.bios_readable) BiosLatch(word) else Unchanged)
 			}
 			IORegs => if relative_addr < 0x60 {
 				rtn = DisplayRegs.read_bus32(mv.display, relative_addr)?
@@ -634,14 +655,15 @@ Bus := {
 			Unused => (0, 0, Unchanged)
 		}
 		val = resolve_read32(device_val, device_mask, cxt.open_bus)?
-		Ok(Value({ val, bios_latch_update }))
+		Ok(Value({ val, latch_update }))
 	}
 
 	write32 : Bus,
 	U32,
 	U8,
 	U32,
-	BusTypes.WritePurpose -> Try(
+	BusTypes.WritePurpose,
+	BusTypes.ReqKind -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -649,7 +671,7 @@ Bus := {
 			UnsupportedIORegOffset(U32),
 		],
 	)
-	write32 = |bus, addr, addr_low, cxt, purpose| {
+	write32 = |bus, addr, addr_low, cxt, purpose, req_kind| {
 		chopper = |i| {
 			{
 				semel: i.to_u8_wrap(),
@@ -695,7 +717,23 @@ Bus := {
 				oam: (bus.oam).set(relative_addr.to_u64(), semel)?.set(relative_addr.plus(1).to_u64(), bis)?.set(relative_addr.plus(2).to_u64(), ter)?.set(relative_addr.plus(3).to_u64(), quater)?,
 				signal: new_signal,
 			})
-			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => Ok({ ..bus, signal: new_signal })
+			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
+				match bus.save {
+					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => Ok({
+						..bus,
+						save: EEPROM(
+							EEPROM.write16(chip, cxt.to_u16_wrap())?
+								|> EEPROM.write16(cxt.shr_wrap(16).to_u16_wrap())?,
+						),
+						signal: new_signal,
+					})
+					_ => {
+						update =
+							BusSignals.rom_write_latch_update(bus.signal, addr, purpose, req_kind)
+						Ok({ ..bus, signal: BusSignals.apply_latch_update(new_signal, update) })
+					}
+				}
+			}
 			SystemROM => Ok({ ..bus, signal: new_signal })
 			IORegs => Ok({
 				..bus,
@@ -870,6 +908,60 @@ read_le32 = |lst, relative_addr| {
 	k = lst.get(relative_addr.plus(1).to_u64())?.to_u32()
 	l = lst.get(relative_addr.to_u64())?.to_u32()
 	Ok(i.shl_wrap(24) + j.shl_wrap(16) + k.shl_wrap(8) + l)
+}
+
+read_gamepak16 : List(U8), U32 -> Try(U16, [OutOfBounds])
+read_gamepak16 = |rom, offset| {
+	if (offset.to_u64() + 2 <= rom.len()) return read_le16(rom, offset)
+	# If you dash out of gamepak content len, rtn (byte offset / 2) & 0xFFFF
+	# ^ Right what kind of hardware behavior is that? Why not just 0xFFFF or 0?
+	# GBATEK: https://mgba-emu.github.io/gbatek/#reading-from-gamepak-rom-when-no-cartridge-is-inserted
+	Ok(offset.shr_wrap(1).to_u16_wrap())
+}
+
+read_gamepak_rom : List(U8),
+U32,
+BusTypes.Width,
+BusSignals.RomSource -> Try(
+	{ val : U32, next_offset : U32 },
+	[OutOfBounds],
+)
+read_gamepak_rom = |rom, addr, width, source| {
+	# N -> update latch with passed-in addr
+	# S -> uses the incremented halfword address in latch, rather than passed-in addr
+	# Why? Well GamePak has its own regs inside, this is an emualtion of cart's behavior
+	# https://mgba-emu.github.io/gbatek/#aux-gba-game-pak-bus
+	offset = match BusSignals.rom_source_at(source, addr) {
+		UseRequest => addr.bitwise_and(if (width == W32) 0x1FF_FFFC else 0x1FF_FFFE)
+		UseLatch(x) => x
+	}
+	val = match width {
+		W8 => {
+			odd = addr.is_odd()
+			index = offset.to_u64() + (if (odd) 1 else 0)
+			if index < rom.len() {
+				rom.get(index)?.to_u32()
+			} else {
+				half = offset.shr_wrap(1).to_u16_wrap()
+				if (odd) half.shr_wrap(8).to_u32() else half.bitwise_and(0xFF).to_u32()
+			}
+		}
+		# One halfword advances the byte offset by 2, even past the end of the ROM image
+		# The offset wraps at the end of the 32 MiB Game Pak ROM window.
+		# https://mgba-emu.github.io/gbatek/#external-memory-game-pak
+		W16 => read_gamepak16(rom, offset)?.to_u32()
+		W32 => {
+			if offset.to_u64() + 4 <= rom.len() {
+				read_le32(rom, offset)?
+			} else {
+				lo = read_gamepak16(rom, offset)?
+				hi = read_gamepak16(rom, (offset + 2).mod_by(0x2000000))?
+				hi.to_u32().shl_wrap(16).bitwise_or(lo.to_u32())
+			}
+		}
+	}
+	step = if (width == W32) 4 else 2.U32
+	Ok({ val, next_offset: (offset + step).mod_by(0x2000000) })
 }
 
 resolve_read8 : U8, U8, [None, Value(U32)], U8 -> Try(U8, [MissingOpenBus])

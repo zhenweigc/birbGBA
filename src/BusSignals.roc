@@ -1,27 +1,36 @@
 import BusTypes
 
+AccessKind : [
+	None,
+	Fetch,
+	CpuData(BusTypes.Direction, BusTypes.Width),
+	Dma(U8, BusTypes.Direction, BusTypes.HalfOrWord),
+]
+
 BusSignals :: {
 	fetch : U64,
 	access : U64,
 	fetch_width : [None, W16, W32],
 	access_kind : AccessKind,
 	bios_latch : [None, BIOS(U32)],
+	rom_next_fetch : U32,
 }.{
-	AccessKind : [
-		None,
-		Fetch,
-		CpuData(BusTypes.Direction, BusTypes.Width),
-		Dma(U8, BusTypes.Direction, BusTypes.HalfOrWord),
-	]
+	LatchUpdate : [Unchanged, BiosLatch(U32), RomNext(U32)]
+
+	RomSource : [UseRequest, UseLatch(U32)]
 
 	init : () -> BusSignals
-	init = || { fetch: 0, access: 0, fetch_width: None, access_kind: None, bios_latch: None }
+	init = || { fetch: 0, access: 0, fetch_width: None, access_kind: None, bios_latch: None, rom_next_fetch: 0 }
 
 	get_bios_latch : BusSignals -> [None, BIOS(U32)]
 	get_bios_latch = |bus| bus.bios_latch
 
-	set_bios_latch : BusSignals, U32 -> BusSignals
-	set_bios_latch = |old, word| { ..old, bios_latch: BIOS(word) }
+	apply_latch_update : BusSignals, LatchUpdate -> BusSignals
+	apply_latch_update = |old, update| match update {
+		Unchanged => old
+		BiosLatch(word) => { ..old, bios_latch: BIOS(word) }
+		RomNext(offset) => { ..old, rom_next_fetch: offset }
+	}
 
 	record_read8 : BusSignals, U32, U8 -> BusSignals
 	record_read8 = |old, addr, val| {
@@ -84,6 +93,33 @@ BusSignals :: {
 				CpuData => CpuData(Write, W32)
 				Dma(selection) => Dma(selection, Write, W32)
 			},
+		}
+	}
+
+	rom_source : BusSignals, Bool, BusTypes.ReqKind -> RomSource
+	rom_source = |signal, current_is_cpu, req_kind| {
+		if (req_kind == NonSequential) return UseRequest
+		match signal.access_kind {
+			# NBA treats a CPU ROM access immediately following a DMA bus access as non-sequential
+			Dma(_, _, _) if current_is_cpu => UseRequest
+			_ => UseLatch(signal.rom_next_fetch)
+		}
+	}
+
+	# "The GBA forcefully uses non-sequential timing at the beginning of each 128K-block of gamepak ROM,
+	# eg. 'LDMIA [801fff8h],r0-r7' will have non-sequential timing at 8020000h."
+	# ^^ GBATek
+	rom_source_at : RomSource, U32 -> RomSource
+	rom_source_at = |source, addr| {
+		if (addr.mod_by(0x20000) == 0) UseRequest else source
+	}
+
+	rom_write_latch_update : BusSignals, U32, BusTypes.WritePurpose, BusTypes.ReqKind -> LatchUpdate
+	rom_write_latch_update = |signal, addr, purpose, req_kind| {
+		source = rom_source(signal, purpose == CpuData, req_kind)
+		match rom_source_at(source, addr) {
+			UseRequest => RomNext(addr.bitwise_and(0x01FF_FFFE))
+			UseLatch(_) => Unchanged
 		}
 	}
 }

@@ -3,7 +3,7 @@
 ## Goal
 BirbGBA can now run some offcial roms without crashing, however, there is no sound. And I am not very confident on its perf in all scenes.
 
-Hence, the next step will be add support for FLASH save, add sound, and more perf optimization.
+Hence, the next step will be removing Errs on UB opcodes, adding sound, and more perf optimization.
 
 ## Controls
 

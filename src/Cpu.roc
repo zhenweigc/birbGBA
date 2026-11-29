@@ -493,9 +493,11 @@ Cpu := {
 
 					cxt =
 						data_read_context(request.core, engine_at_dispatch.pipeline, engine_at_dispatch.signal)
+					source =
+						BusSignals.rom_source(engine_at_dispatch.signal, True, request.access_kind)
 					(raw_val, signal) = match request.width {
 						W8 => {
-							match Bus.read_view8(current_mv, request.addr, cxt)? {
+							match Bus.read_view8(current_mv, request.addr, source, cxt)? {
 								NeedsSlow =>
 									return Ok(
 										finish_block(
@@ -508,21 +510,16 @@ Cpu := {
 										),
 									)
 								Value(result) => {
-									after_b_latch = match result.bios_latch_update {
-										Unchanged => engine_at_dispatch.signal
-										Updated(word) => BusSignals.set_bios_latch(engine_at_dispatch.signal, word)
-									}
-									after_access = BusSignals.record_read8(
-										after_b_latch,
-										request.addr,
-										result.val,
-									)
+									after_latch =
+										BusSignals.apply_latch_update(engine_at_dispatch.signal, result.latch_update)
+									after_access =
+										BusSignals.record_read8(after_latch, request.addr, result.val)
 									(result.val.to_u32(), after_access)
 								}
 							}
 						}
 						W16 => {
-							match Bus.read_view16(current_mv, request.addr, cxt)? {
+							match Bus.read_view16(current_mv, request.addr, source, cxt)? {
 								NeedsSlow => return Ok(
 									finish_block(
 										core,
@@ -534,22 +531,16 @@ Cpu := {
 									),
 								)
 								Value(result) => {
-									after_b_latch = match result.bios_latch_update {
-										Unchanged => engine_at_dispatch.signal
-										Updated(word) => BusSignals.set_bios_latch(engine_at_dispatch.signal, word)
-									}
-									after_access = BusSignals.record_read16(
-										after_b_latch,
-										CpuData,
-										request.addr,
-										result.val,
-									)
+									after_latch =
+										BusSignals.apply_latch_update(engine_at_dispatch.signal, result.latch_update)
+									after_access =
+										BusSignals.record_read16(after_latch, CpuData, request.addr, result.val)
 									(result.val.to_u32(), after_access)
 								}
 							}
 						}
 						W32 => {
-							match Bus.read_view32(current_mv, request.addr, cxt)? {
+							match Bus.read_view32(current_mv, request.addr, source, cxt)? {
 								NeedsSlow => return Ok(
 									finish_block(
 										core,
@@ -561,16 +552,10 @@ Cpu := {
 									),
 								)
 								Value(result) => {
-									after_b_latch = match result.bios_latch_update {
-										Unchanged => engine_at_dispatch.signal
-										Updated(word) => BusSignals.set_bios_latch(engine_at_dispatch.signal, word)
-									}
-									after_access = BusSignals.record_read32(
-										after_b_latch,
-										CpuData,
-										request.addr,
-										result.val,
-									)
+									after_latch =
+										BusSignals.apply_latch_update(engine_at_dispatch.signal, result.latch_update)
+									after_access =
+										BusSignals.record_read32(after_latch, CpuData, request.addr, result.val)
 									(result.val, after_access)
 								}
 							}
@@ -682,39 +667,28 @@ Cpu := {
 				bios_latch: BusSignals.get_bios_latch(rs.signal),
 				bios_readable: addr < 0x4000,
 			}
+			source = BusSignals.rom_source(rs.signal, True, req_kind)
 			(value, signal) = match width {
 				W16 => {
-					match Bus.read_view16(mv, addr, cxt)? {
+					match Bus.read_view16(mv, addr, source, cxt)? {
 						NeedsSlow => return Ok(NeedsSlow)
 						Value(result) => {
-							after_b_latch = match result.bios_latch_update {
-								Unchanged => rs.signal
-								Updated(word) => BusSignals.set_bios_latch(rs.signal, word)
-							}
-							after_access = BusSignals.record_read16(
-								after_b_latch,
-								Fetch,
-								addr,
-								result.val,
-							)
+							after_latch =
+								BusSignals.apply_latch_update(rs.signal, result.latch_update)
+							after_access =
+								BusSignals.record_read16(after_latch, Fetch, addr, result.val)
 							(result.val.to_u32(), after_access)
 						}
 					}
 				}
 				W32 => {
-					match Bus.read_view32(mv, addr, cxt)? {
+					match Bus.read_view32(mv, addr, source, cxt)? {
 						NeedsSlow => return Ok(NeedsSlow)
 						Value(result) => {
-							after_b_latch = match result.bios_latch_update {
-								Unchanged => rs.signal
-								Updated(word) => BusSignals.set_bios_latch(rs.signal, word)
-							}
-							after_access = BusSignals.record_read32(
-								after_b_latch,
-								Fetch,
-								addr,
-								result.val,
-							)
+							after_latch =
+								BusSignals.apply_latch_update(rs.signal, result.latch_update)
+							after_access =
+								BusSignals.record_read32(after_latch, Fetch, addr, result.val)
 							(result.val, after_access)
 						}
 					}
