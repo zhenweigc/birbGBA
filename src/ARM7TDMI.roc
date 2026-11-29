@@ -249,40 +249,37 @@ ARM7TDMI := {
 		),
 	]
 
-	post_memory_op_arm_thumb_dispatcher : ARM7TDMI, WriteBackAction, PC_status, Bool, U64 -> Try(Execution_state, [InvalidMode])
+	post_memory_op_arm_thumb_dispatcher : ARM7TDMI, WriteBackAction, PC_status, Bool, U64 -> Execution_state
 	post_memory_op_arm_thumb_dispatcher = |c, wba, pcs, isThumb, remaining_cycles| {
 		outcome = match wba {
 			NoWriteBack => { core: c, pc_status: pcs, remaining_cycles }
-			WriteBack(x) => { core: cpu_setReg(x.rn, c, x.val)?, pc_status: pcs, remaining_cycles: remaining_cycles }
+			WriteBack(x) => { core: cpu_setReg(x.rn, c, x.val), pc_status: pcs, remaining_cycles: remaining_cycles }
 		}
-		Ok(if (isThumb) thumb_instructions_settle(outcome) else arm_instructions_settle(outcome))
+		if (isThumb) thumb_instructions_settle(outcome) else arm_instructions_settle(outcome)
 	}
 
-	resume_read : ARM7TDMI,
-	U32,
-	ReadContinuation -> Try(
-		Execution_state,
-		[InvalidMode, UNPREDICTABLE, WTFisThis],
-	)
+	resume_read : ARM7TDMI, U32, ReadContinuation -> Try(Execution_state, [UNPREDICTABLE, WTFisThis])
 	resume_read = |c, raw_val, rc| {
 		nuker = |x| x.bitwise_and(x.minus_wrap(1))
 		match rc {
 			SetRegAndFinish(x) => {
-				post_memory_op_arm_thumb_dispatcher(
-					if x.rd == R15 {
-						if Bits.get_seg_of_u32_certain(raw_val, 0, 2) == 2 {
-							return Err(UNPREDICTABLE)
+				Ok(
+					post_memory_op_arm_thumb_dispatcher(
+						if x.rd == R15 {
+							if Bits.get_seg_of_u32_certain(raw_val, 0, 2) == 2 {
+								return Err(UNPREDICTABLE)
+							} else {
+								c_raw = cpu_setReg(x.rd, c, rotate(x.rot, raw_val))
+								cpu_setReg(R15, c_raw, U32.bitwise_and(cpu_getReg(R15, c_raw), 0xFFFFFFFC))
+							}
 						} else {
-							c_raw = cpu_setReg(x.rd, c, rotate(x.rot, raw_val))?
-							cpu_setReg(R15, c_raw, U32.bitwise_and(cpu_getReg(R15, c_raw)?, 0xFFFFFFFC))?
-						}
-					} else {
-						cpu_setReg(x.rd, c, rotate(x.rot, raw_val))?
-					},
-					x.wba,
-					if (x.rd == R15) PCWritten else PCSequential,
-					x.isThumb,
-					1,
+							cpu_setReg(x.rd, c, rotate(x.rot, raw_val))
+						},
+						x.wba,
+						if (x.rd == R15) PCWritten else PCSequential,
+						x.isThumb,
+						1,
+					),
 				)
 			}
 			LoadMultiple(x) => {
@@ -292,16 +289,18 @@ ARM7TDMI := {
 				if gpr == R15 {
 					match x.kind {
 						CurrentBank => {
-							post_memory_op_arm_thumb_dispatcher(
-								if x.isThumb {
-									cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFE))?
-								} else {
-									cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFC))?
-								},
-								x.wba,
-								PCWritten,
-								x.isThumb,
-								x.remaining_cycles,
+							Ok(
+								post_memory_op_arm_thumb_dispatcher(
+									if x.isThumb {
+										cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFE))
+									} else {
+										cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFC))
+									},
+									x.wba,
+									PCWritten,
+									x.isThumb,
+									x.remaining_cycles,
+								),
 							)
 						}
 						UserBank => Err(WTFisThis) # Impossible, LDM(2) cannot have PC
@@ -311,23 +310,25 @@ ARM7TDMI := {
 							} else {
 								cpu_wb = match x.wba {
 									NoWriteBack => c
-									WriteBack(wb) => cpu_setReg(wb.rn, c, wb.val)?
+									WriteBack(wb) => cpu_setReg(wb.rn, c, wb.val)
 								}
 								restore_cpsr = { ..cpu_wb, cpsr: saved.spsr }
-								post_memory_op_arm_thumb_dispatcher(
-									cpu_setReg(
-										R15,
-										restore_cpsr,
-										if cpsr_getT(saved.spsr) {
-											raw_val.bitwise_and(0xFFFFFFFE)
-										} else {
-											raw_val.bitwise_and(0xFFFFFFFC)
-										},
-									)?,
-									NoWriteBack,
-									PCWritten,
-									x.isThumb,
-									x.remaining_cycles,
+								Ok(
+									post_memory_op_arm_thumb_dispatcher(
+										cpu_setReg(
+											R15,
+											restore_cpsr,
+											if cpsr_getT(saved.spsr) {
+												raw_val.bitwise_and(0xFFFFFFFE)
+											} else {
+												raw_val.bitwise_and(0xFFFFFFFC)
+											},
+										),
+										NoWriteBack,
+										PCWritten,
+										x.isThumb,
+										x.remaining_cycles,
+									),
 								)
 							}
 						}
@@ -336,27 +337,29 @@ ARM7TDMI := {
 					new_cpu = if x.kind == UserBank {
 						{ ..c, regs: regs_set(gpr, User, c.regs, raw_val) }
 					} else {
-						cpu_setReg(gpr, c, raw_val)?
+						cpu_setReg(gpr, c, raw_val)
 					}
 					if new_mask == 0 {
 						# Note that bank RW conflicts due to the UB is NOT implemented yet
 						# NBA really figured out everything huh.
 						loads_user_bank = x.kind == UserBank
-						post_memory_op_arm_thumb_dispatcher(
-							if loads_user_bank {
-								match x.wba {
-									NoWriteBack => new_cpu
-									WriteBack(wb) => {
-										..new_cpu,
-										regs: regs_set(wb.rn, User, new_cpu.regs, wb.val),
+						Ok(
+							post_memory_op_arm_thumb_dispatcher(
+								if loads_user_bank {
+									match x.wba {
+										NoWriteBack => new_cpu
+										WriteBack(wb) => {
+											..new_cpu,
+											regs: regs_set(wb.rn, User, new_cpu.regs, wb.val),
+										}
 									}
 								}
-							}
-							else new_cpu,
-							if (loads_user_bank) NoWriteBack else x.wba,
-							PCSequential,
-							x.isThumb,
-							x.remaining_cycles,
+								else new_cpu,
+								if (loads_user_bank) NoWriteBack else x.wba,
+								PCSequential,
+								x.isThumb,
+								x.remaining_cycles,
+							),
 						)
 					} else {
 						Ok(
@@ -396,20 +399,16 @@ ARM7TDMI := {
 		}
 	}
 
-	resume_write : ARM7TDMI,
-	WriteContinuation -> Try(
-		Execution_state,
-		[InvalidMode, WTFisThis],
-	)
+	resume_write : ARM7TDMI, WriteContinuation -> Try(Execution_state, [WTFisThis])
 	resume_write = |c, wc| {
 		nuker = |x| x.bitwise_and(x.minus_wrap(1))
 		match wc {
 			StoreAndFinish(x) =>
-				post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0)
+				Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0))
 			WriteMultiple(x) => {
 				new_mask = nuker(x.mask)
 				if new_mask == 0 {
-					post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0)
+					Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0))
 				} else {
 					val = {
 						next_gpr = gpr_from_idx(new_mask.count_trailing_zero_bits())?
@@ -420,7 +419,7 @@ ARM7TDMI := {
 							# write the wba.val into that mem block rather than initial value of rn
 							match x.wba {
 								WriteBack(wb) if next_gpr == wb.rn => wb.val
-								_ => cpu_getReg(next_gpr, c)?
+								_ => cpu_getReg(next_gpr, c)
 							}
 						} else {
 							regs_get(next_gpr, User, c.regs)
@@ -444,7 +443,7 @@ ARM7TDMI := {
 				}
 			}
 			SetRegAndFinish(x) =>
-				post_memory_op_arm_thumb_dispatcher(cpu_setReg(x.rd, c, x.val)?, NoWriteBack, PCSequential, x.isThumb, 1)
+				Ok(post_memory_op_arm_thumb_dispatcher(cpu_setReg(x.rd, c, x.val), NoWriteBack, PCSequential, x.isThumb, 1))
 		}
 	}
 
@@ -504,77 +503,76 @@ rotate = |r, val| {
 arm_s_flag : U32 -> Bool
 arm_s_flag = |i| Bits.get_ith_bit_u32_certain(i, 20)
 
-gpr_from_idx : U8 -> Try(GPR, [WTFisThis])
-gpr_from_idx = |i| {
-	match i {
-		0 => Ok(R0)
-		1 => Ok(R1)
-		2 => Ok(R2)
-		3 => Ok(R3)
-		4 => Ok(R4)
-		5 => Ok(R5)
-		6 => Ok(R6)
-		7 => Ok(R7)
-		8 => Ok(R8)
-		9 => Ok(R9)
-		10 => Ok(R10)
-		11 => Ok(R11)
-		12 => Ok(R12)
-		13 => Ok(R13)
-		14 => Ok(R14)
-		15 => Ok(R15)
-		_ => Err(WTFisThis)
+gpr_from_low4 : U8 -> GPR
+gpr_from_low4 = |i| {
+	match i.bitwise_and(0xF) {
+		0 => R0
+		1 => R1
+		2 => R2
+		3 => R3
+		4 => R4
+		5 => R5
+		6 => R6
+		7 => R7
+		8 => R8
+		9 => R9
+		10 => R10
+		11 => R11
+		12 => R12
+		13 => R13
+		14 => R14
+		_ => R15
 	}
 }
 
-get_gpr_16_19 : U32 -> Try(GPR, [WTFisThis])
-get_gpr_16_19 = |i| {
-	tmp = Bits.get_seg_of_u32_certain(i, 16, 4)
-	gpr_from_idx(U32.to_u8_wrap(tmp))
-}
+gpr_from_idx : U8 -> Try(GPR, [WTFisThis])
+gpr_from_idx = |i| if (i > 15) Err(WTFisThis) else Ok(gpr_from_low4(i))
 
-arm_data_processing_get_rn_value : U32, ARM7TDMI -> Try(U32, [InvalidMode, WTFisThis])
-arm_data_processing_get_rn_value = |i, c| {
-	rn = get_gpr_16_19(i)?
-	arm_data_processing_operand_reg_value(i, rn, c)
-}
+get_gpr_0_3 : U32 -> GPR
+get_gpr_0_3 = |i| gpr_from_low4(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 0, 4)))
 
-get_gpr_12_15 : U32 -> Try(GPR, [WTFisThis])
-get_gpr_12_15 = |i| {
-	tmp = Bits.get_seg_of_u32_certain(i, 12, 4)
-	gpr_from_idx(U32.to_u8_wrap(tmp))
-}
+get_gpr_8_11 : U32 -> GPR
+get_gpr_8_11 = |i| gpr_from_low4(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 8, 4)))
+
+get_gpr_12_15 : U32 -> GPR
+get_gpr_12_15 = |i| gpr_from_low4(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 12, 4)))
+
+get_gpr_16_19 : U32 -> GPR
+get_gpr_16_19 = |i| gpr_from_low4(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 16, 4)))
+
+arm_data_processing_get_rn_value : U32, ARM7TDMI -> U32
+arm_data_processing_get_rn_value = |i, c| arm_data_processing_operand_reg_value(i, get_gpr_16_19(i), c)
 
 # Man it's always the PC being different
-arm_data_processing_operand_reg_value : U32, GPR, ARM7TDMI -> Try(U32, [InvalidMode])
+arm_data_processing_operand_reg_value : U32, GPR, ARM7TDMI -> U32
 arm_data_processing_operand_reg_value = |i, gpr, c| {
 	match gpr {
 		R15 => if Bits.get_ith_bit_u32_certain(i, 25) {
-			Ok(pc_inc(c.regs.r15, 8))
+			pc_inc(c.regs.r15, 8)
 		} else if Bits.get_ith_bit_u32_certain(i, 4) {
-			Ok(pc_inc(c.regs.r15, 12))
+			pc_inc(c.regs.r15, 12)
 		} else {
-			Ok(pc_inc(c.regs.r15, 8))
+			pc_inc(c.regs.r15, 8)
 		}
 		_ => cpu_getReg(gpr, c)
 	}
 }
 
-arm_data_processing_operands_register : U32, ARM7TDMI -> Try(U32_carry, [InvalidMode, WTFisThis, UB_ShiftbyPC])
+arm_data_processing_operands_register : U32, ARM7TDMI -> U32_carry
 arm_data_processing_operands_register = |i, c| {
-	rm = get_gpr_0_3(i)?
-	rm_val = arm_data_processing_operand_reg_value(i, rm, c)?
+	rm = get_gpr_0_3(i)
+	rm_val = arm_data_processing_operand_reg_value(i, rm, c)
 	shift_type = arm_data_processing_get_shift_type(i)
 	c_flag = cpsr_getC(c.cpsr)
 	if Bits.get_ith_bit_u32_certain(i, 4) {
-		x = arm_data_processing_get_rs(i)?
+		x = arm_data_processing_get_rs(i)
 		match x {
-			R15 => Err(UB_ShiftbyPC)
-			_ => Ok(data_processing_shift_by_register(shift_type, rm_val, cpu_getReg(x, c)?, c_flag))
+			R15 => data_processing_shift_by_register(shift_type, rm_val, pc_inc(c.regs.r15, 8), c_flag)
+			_ => data_processing_shift_by_register(shift_type, rm_val, cpu_getReg(x, c), c_flag)
 		}
 	} else {
 		shift_imm = arm_data_processing_get_shift_imm(i)
-		Ok(data_processing_shift_by_immediate(shift_type, rm_val, shift_imm, c_flag))
+		data_processing_shift_by_immediate(shift_type, rm_val, shift_imm, c_flag)
 	}
 }
 
@@ -589,11 +587,11 @@ arm_data_processing_operands_immediate = |i, c_flag| {
 	}
 }
 
-arm_data_processing_operand2 : U32, ARM7TDMI -> Try(U32_carry, [InvalidMode, WTFisThis, UB_ShiftbyPC])
+arm_data_processing_operand2 : U32, ARM7TDMI -> U32_carry
 arm_data_processing_operand2 = |i, c| {
 	c_flag = cpsr_getC(c.cpsr)
 	if arm_data_processing_uses_immediate(i) {
-		Ok(arm_data_processing_operands_immediate(i, c_flag))
+		arm_data_processing_operands_immediate(i, c_flag)
 	} else {
 		arm_data_processing_operands_register(i, c)
 	}
@@ -778,19 +776,9 @@ data_processing_ror_by_register = |rm_val, rs_val, c_flag| {
 }
 
 arm_data_processing_get_shift_imm : U32 -> U8
-arm_data_processing_get_shift_imm = |i| {
-	U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 7, 5))
-}
+arm_data_processing_get_shift_imm = |i| Bits.get_seg_of_u32_certain(i, 7, 5).to_u8_wrap()
 
-get_gpr_0_3 : U32 -> Try(GPR, [WTFisThis])
-get_gpr_0_3 = |i| {
-	gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 0, 4)))
-}
-
-arm_data_processing_get_rs : U32 -> Try(GPR, [WTFisThis])
-arm_data_processing_get_rs = |i| {
-	gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 8, 4)))
-}
+arm_data_processing_get_rs = get_gpr_8_11
 
 arm_instructions_decode : U32 -> Try(ArmInstructions, [WTFisThis, UNPREDICTABLE])
 arm_instructions_decode = |i| {
@@ -888,28 +876,28 @@ arm_instructions_execute = |op, c| {
 			)
 			Branch => Ok(
 				arm_instructions_settle({
-					core: arm_branch_execute(op, c)?,
+					core: arm_branch_execute(op, c),
 					pc_status: PCWritten,
 					remaining_cycles: 0,
 				}),
 			)
 			Multiply => Ok(
 				arm_instructions_settle({
-					core: arm_multiply_execute(op, c)?,
-					pc_status: if (get_gpr_16_19(op)? == R15) PCWritten else PCSequential,
-					remaining_cycles: multiply_cycles(op, c, False)?,
+					core: arm_multiply_execute(op, c),
+					pc_status: if (get_gpr_16_19(op) == R15) PCWritten else PCSequential,
+					remaining_cycles: multiply_cycles(op, c, False),
 				}),
 			)
 			MultiplyLong => Ok(
 				arm_instructions_settle({
-					core: arm_multiply_long_execute(op, c)?,
-					pc_status: if (get_gpr_16_19(op)? == R15 or get_gpr_12_15(op)? == R15) PCWritten else PCSequential,
-					remaining_cycles: multiply_cycles(op, c, True)?,
+					core: arm_multiply_long_execute(op, c),
+					pc_status: if (get_gpr_16_19(op) == R15 or get_gpr_12_15(op) == R15) PCWritten else PCSequential,
+					remaining_cycles: multiply_cycles(op, c, True),
 				}),
 			)
 			SoftwareInterrupt => Ok(
 				arm_instructions_settle({
-					core: arm_software_interrupt_execute(c)?,
+					core: arm_software_interrupt_execute(c),
 					pc_status: PCWritten,
 					remaining_cycles: 0,
 				}),
@@ -918,7 +906,7 @@ arm_instructions_execute = |op, c| {
 			HalfwordDataTransferImmediateOffset | HalfwordDataTransferRegOffset => arm_halfword_data_transfer_execute(op, c)
 			UndefinedInstruction | ArchitecturallyUndefined | CoprocessorDataOperation | CoprocessorDataTransfer | CoprocessorRegisterTransfer => Ok(
 				arm_instructions_settle({
-					core: arm_undefined_instruction_execute(c)?,
+					core: arm_undefined_instruction_execute(c),
 					pc_status: PCWritten,
 					remaining_cycles: 0,
 				}),
@@ -966,22 +954,22 @@ arm_data_processing_kind = |i| {
 	}
 }
 
-arm_data_processing_calculate : U32, ARM7TDMI, ALUOpCode -> Try(U32_carry_overflow, [InvalidMode, WTFisThis, UB_ShiftbyPC])
+arm_data_processing_calculate : U32, ARM7TDMI, ALUOpCode -> U32_carry_overflow
 arm_data_processing_calculate = |instruction, c, alu_opc| {
-	rn_val = arm_data_processing_get_rn_value(instruction, c)?
+	rn_val = arm_data_processing_get_rn_value(instruction, c)
 	c_flag = cpsr_getC(c.cpsr)
 	v_flag = cpsr_getV(c.cpsr)
-	op2 = arm_data_processing_operand2(instruction, c)?
-	Ok(data_processing_alu(alu_opc, rn_val, op2, c_flag, v_flag))
+	op2 = arm_data_processing_operand2(instruction, c)
+	data_processing_alu(alu_opc, rn_val, op2, c_flag, v_flag)
 }
 
-arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [InvalidMode, WTFisThis, UB_ShiftbyPC, NoSPSR])
+arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [InvalidMode, NoSPSR])
 arm_data_processing_execute = |op, c| {
 	alu_op = arm_data_processing_decode(op)
-	res = arm_data_processing_calculate(op, c, alu_op)?
+	res = arm_data_processing_calculate(op, c, alu_op)
 	shift_cycles = if (!Bits.get_ith_bit_u32_certain(op, 25)
 		and Bits.get_ith_bit_u32_certain(op, 4)) 1 else 0
-	rd = get_gpr_12_15(op)?
+	rd = get_gpr_12_15(op)
 	s_flag = arm_s_flag(op)
 	if data_processing_writes_rd(alu_op) {
 		match rd {
@@ -992,9 +980,9 @@ arm_data_processing_execute = |op, c| {
 					core: {
 						..{
 							if cpsr_getT(cpu_getSPSR(c)?) {
-								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFE))?
+								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFE))
 							} else {
-								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFC))?
+								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFC))
 							}
 						},
 						cpsr: cpu_getSPSR(c)?,
@@ -1004,20 +992,20 @@ arm_data_processing_execute = |op, c| {
 				})
 			} else {
 				Ok({
-					core: cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFC))?,
+					core: cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFC)),
 					pc_status: PCWritten,
 					remaining_cycles: shift_cycles,
 				})
 			}
 			_ => if s_flag {
 				Ok({
-					core: { ..cpu_setReg(rd, c, res.val)?, cpsr: cpsr_setNZCV(c.cpsr, res) },
+					core: { ..cpu_setReg(rd, c, res.val), cpsr: cpsr_setNZCV(c.cpsr, res) },
 					pc_status: PCSequential,
 					remaining_cycles: shift_cycles,
 				})
 			} else {
 				Ok({
-					core: cpu_setReg(rd, c, res.val)?,
+					core: cpu_setReg(rd, c, res.val),
 					pc_status: PCSequential,
 					remaining_cycles: shift_cycles,
 				})
@@ -1107,9 +1095,9 @@ arm_psr_transfer_uses_spsr = |op| Bits.get_ith_bit_u32_certain(op, 22)
 arm_psr_transfer_uses_immediate : U32 -> Bool
 arm_psr_transfer_uses_immediate = |op| Bits.get_ith_bit_u32_certain(op, 25)
 
-arm_psr_transfer_mrs_get_rd : U32 -> Try(GPR, [WTFisThis, UB_PSR_PC_as_dest])
+arm_psr_transfer_mrs_get_rd : U32 -> Try(GPR, [UB_PSR_PC_as_dest])
 arm_psr_transfer_mrs_get_rd = |op| {
-	match get_gpr_12_15(op)? {
+	match get_gpr_12_15(op) {
 		R15 => Err(UB_PSR_PC_as_dest)
 		x => Ok(x)
 	}
@@ -1121,28 +1109,23 @@ arm_psr_transfer_mrs_value = |op, c| if (arm_psr_transfer_uses_spsr(op)) cpu_get
 arm_psr_transfer_mrs_execute : U32,
 ARM7TDMI -> Try(
 	ARM7TDMI,
-	[
-		InvalidMode,
-		NoSPSR,
-		WTFisThis,
-		UB_PSR_PC_as_dest,
-	],
+	[InvalidMode, NoSPSR, UB_PSR_PC_as_dest],
 )
 arm_psr_transfer_mrs_execute = |op, c| {
 	rd = arm_psr_transfer_mrs_get_rd(op)?
 	val = arm_psr_transfer_mrs_value(op, c)?
-	cpu_setReg(rd, c, val)
+	Ok(cpu_setReg(rd, c, val))
 }
 
-arm_psr_transfer_msr_operand : U32, ARM7TDMI -> Try(U32, [InvalidMode, WTFisThis, UB_PSR_PC_as_source])
+arm_psr_transfer_msr_operand : U32, ARM7TDMI -> Try(U32, [UB_PSR_PC_as_source])
 arm_psr_transfer_msr_operand = |op, c| {
 	if arm_psr_transfer_uses_immediate(op) {
 		# Does not care about c_flag
 		Ok(arm_data_processing_operands_immediate(op, Bool.False).val)
 	} else {
-		match get_gpr_0_3(op)? {
+		match get_gpr_0_3(op) {
 			R15 => Err(UB_PSR_PC_as_source)
-			x => cpu_getReg(x, c)
+			x => Ok(cpu_getReg(x, c))
 		}
 	}
 }
@@ -1168,7 +1151,6 @@ ARM7TDMI -> Try(
 	[
 		InvalidMode,
 		NoSPSR,
-		WTFisThis,
 		UB_PSR_PC_as_source,
 		UB_PSR_reserved_bits,
 		UB_PSR_non_ARM_state,
@@ -1185,7 +1167,13 @@ arm_psr_transfer_msr_execute = |op, c| {
 		if arm_psr_transfer_uses_spsr(op) {
 			old_spsr = cpu_getSPSR(c)?
 			final_mask = U32.bitwise_and(byte_mask, 0xF00000FF)
-			cpu_setSPSR(c, U32.bitwise_or(U32.bitwise_and(old_spsr, U32.bitwise_not(final_mask)), U32.bitwise_and(operand, final_mask)))
+			cpu_setSPSR(
+				c,
+				U32.bitwise_or(
+					U32.bitwise_and(old_spsr, U32.bitwise_not(final_mask)),
+					U32.bitwise_and(operand, final_mask),
+				),
+			)
 		} else {
 			mode = cpsr_getMode(c.cpsr)?
 			if mode != User {
@@ -1196,12 +1184,18 @@ arm_psr_transfer_msr_execute = |op, c| {
 					# Valid ROMs avoid them; malformed writes can make later cpsr_getMode calls fail.
 					mask = U32.bitwise_and(byte_mask, 0xF00000DF)
 					old_cpsr = c.cpsr
-					Ok({ ..c, cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)) })
+					Ok({
+						..c,
+						cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)),
+					})
 				}
 			} else {
 				mask = U32.bitwise_and(byte_mask, 0xF0000000)
 				old_cpsr = c.cpsr
-				Ok({ ..c, cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)) })
+				Ok({
+					..c,
+					cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)),
+				})
 			}
 		}
 	}
@@ -1213,7 +1207,6 @@ ARM7TDMI -> Try(
 	[
 		InvalidMode,
 		NoSPSR,
-		WTFisThis,
 		UB_PSR_PC_as_dest,
 		UB_PSR_PC_as_source,
 		UB_PSR_reserved_bits,
@@ -1232,37 +1225,35 @@ arm_psr_transfer_execute = |op, c| {
 }
 
 arm_multiply_decode : U32 -> ArmMultiplyOpCode
-arm_multiply_decode = |op| {
-	if (Bits.get_ith_bit_u32_certain(op, 21)) MLA else MUL
-}
+arm_multiply_decode = |op| if (Bits.get_ith_bit_u32_certain(op, 21)) MLA else MUL
 
 # Do not confuse with multiply Long
-arm_multiply_execute : U32, ARM7TDMI -> Try(ARM7TDMI, [WTFisThis, InvalidMode])
+arm_multiply_execute : U32, ARM7TDMI -> ARM7TDMI
 arm_multiply_execute = |op, c| {
-	rm = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 0, 4)))?
-	rs = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 8, 4)))?
-	rd = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 16, 4)))?
+	rm = get_gpr_0_3(op)
+	rs = get_gpr_8_11(op)
+	rd = get_gpr_16_19(op)
 	pc_plus_12 = pc_inc(c.regs.r15, 12)
-	rm_val = if (rm != R15) cpu_getReg(rm, c)? else pc_plus_12
-	rs_val = if (rs != R15) cpu_getReg(rs, c)? else pc_plus_12
+	rm_val = if (rm != R15) cpu_getReg(rm, c) else pc_plus_12
+	rs_val = if (rs != R15) cpu_getReg(rs, c) else pc_plus_12
 	# Note, rd == rm was banned in ISA but again on real hardware it is ok.
 	# Also, NBA seems to recompute c flag despite technically ROM should not
 	# use c flag result after mul according to the manual? Gonna slack off for now.
 	# Update to the comment above, well no it is not worth it.
 	res = if arm_multiply_decode(op) == MLA {
-		rn = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 12, 4)))?
-		rn_val = if (rn != R15) cpu_getReg(rn, c)? else pc_plus_12
+		rn = get_gpr_12_15(op)
+		rn_val = if (rn != R15) cpu_getReg(rn, c) else pc_plus_12
 		U32.plus_wrap(U32.times_wrap(rm_val, rs_val), rn_val)
 	} else {
 		U32.times_wrap(rm_val, rs_val)
 	}
-	regs_val_set_core = cpu_setReg(rd, c, if (rd == R15) res.bitwise_and(0xFFFFFFFC) else res)?
+	regs_val_set_core = cpu_setReg(rd, c, if (rd == R15) res.bitwise_and(0xFFFFFFFC) else res)
 
-	if (!arm_s_flag(op)) return Ok(regs_val_set_core)
-	Ok({
+	if (!arm_s_flag(op)) return regs_val_set_core
+	{
 		..regs_val_set_core,
 		cpsr: cpsr_setZ(cpsr_setN(c.cpsr, Bits.get_ith_bit_u32_certain(res, 31)), res == 0),
-	})
+	}
 }
 
 arm_multiplyLong_decode : U32 -> ArmMultiplyLongOpCode
@@ -1275,20 +1266,20 @@ arm_multiplyLong_decode = |op| {
 	}
 }
 
-arm_multiply_long_execute : U32, ARM7TDMI -> Try(ARM7TDMI, [WTFisThis, InvalidMode])
+arm_multiply_long_execute : U32, ARM7TDMI -> ARM7TDMI
 arm_multiply_long_execute = |op, c| {
 	# ISA clearly said c flag should not be relied in mul long
 	# Checked how NBA handle C flag, not worth it to put the multiplier tracker in
-	rm = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 0, 4)))?
-	rs = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 8, 4)))?
-	rdhi = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 16, 4)))?
-	rdlo = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 12, 4)))?
+	rm = get_gpr_0_3(op)
+	rs = get_gpr_8_11(op)
+	rdhi = get_gpr_16_19(op)
+	rdlo = get_gpr_12_15(op)
 
 	pc_plus_12 = pc_inc(c.regs.r15, 12)
-	rm_val = if (rm != R15) cpu_getReg(rm, c)? else pc_plus_12
-	rs_val = if (rs != R15) cpu_getReg(rs, c)? else pc_plus_12
-	rdhi_val = if (rdhi != R15) cpu_getReg(rdhi, c)? else pc_plus_12
-	rdlo_val = if (rdlo != R15) cpu_getReg(rdlo, c)? else pc_plus_12
+	rm_val = if (rm != R15) cpu_getReg(rm, c) else pc_plus_12
+	rs_val = if (rs != R15) cpu_getReg(rs, c) else pc_plus_12
+	rdhi_val = if (rdhi != R15) cpu_getReg(rdhi, c) else pc_plus_12
+	rdlo_val = if (rdlo != R15) cpu_getReg(rdlo, c) else pc_plus_12
 	m = arm_multiplyLong_decode(op)
 	res = if m == UMLAL {
 		U64.plus_wrap(
@@ -1318,89 +1309,70 @@ arm_multiply_long_execute = |op, c| {
 	regs_val_set_core =
 		cpu_setReg(
 			rdhi, # lo first then hi s.t. when rdhi == rdlo -> Hi val is kept
-			cpu_setReg(rdlo, c, if (rdlo == R15) lo.bitwise_and(0xFFFFFFFC) else lo)?,
+			cpu_setReg(rdlo, c, if (rdlo == R15) lo.bitwise_and(0xFFFFFFFC) else lo),
 			if (rdhi == R15) hi.bitwise_and(0xFFFFFFFC) else hi,
-		)?
+		)
 
-	if (!arm_s_flag(op)) return Ok(regs_val_set_core)
-	Ok({
+	if (!arm_s_flag(op)) return regs_val_set_core
+	{
 		..regs_val_set_core,
 		cpsr: cpsr_setZ(cpsr_setN(c.cpsr, Bits.get_ith_bit_u32_certain(hi, 31)), (hi == 0) and (lo == 0)),
+	}
+}
+
+arm_branch_execute : U32, ARM7TDMI -> ARM7TDMI
+arm_branch_execute = |op, c| {
+	old_PC = cpu_getReg(R15, c)
+	signed_immed_24 = Bits.get_seg_of_u32_certain(op, 0, 24)
+	pc = U32.plus_wrap(
+		old_PC,
+		U32.plus_wrap(
+			8,
+			if Bits.get_ith_bit_u32_certain(signed_immed_24, 23) {
+				U32.times_wrap(U32.bitwise_or(signed_immed_24, 0b111111_000000000000000000000000), 4)
+			} else {
+				U32.times_wrap(signed_immed_24, 4)
+			},
+		),
+	)
+	if Bits.get_ith_bit_u32_certain(op, 24) {
+		cpu_setReg(R15, cpu_setReg(R14, c, pc_inc(old_PC, 4)), pc)
+	} else {
+		cpu_setReg(R15, c, pc)
+	}
+}
+
+arm_branch_exchange_execute : U32, ARM7TDMI -> Try(ARM7TDMI, [Branch_Exchange_malformed])
+arm_branch_exchange_execute = |op, c| {
+	rm = get_gpr_0_3(op)
+	rm_val = if rm != R15 {
+		cpu_getReg(rm, c)
+	} else {
+		# Here we go again
+		pc_inc(cpu_getReg(rm, c), 8)
+	}
+	if (Bits.get_seg_of_u32_certain(rm_val, 0, 2) == 2) return Err(Branch_Exchange_malformed)
+	Ok({
+		..cpu_setReg(R15, c, U32.bitwise_and(rm_val, 0xFFFFFFFE)),
+		cpsr: cpsr_setT(c.cpsr, Bits.get_ith_bit_u32_certain(rm_val, 0)),
 	})
 }
 
-arm_branch_execute : U32, ARM7TDMI -> Try(ARM7TDMI, [InvalidMode, Branch_Type_Unknown])
-arm_branch_execute = |op, c| {
-	if Bits.bits_match_32(op, 0b1110_000000000000000000000000, 0b1010_000000000000000000000000) {
-		old_PC = cpu_getReg(R15, c)?
-		signed_immed_24 = Bits.get_seg_of_u32_certain(op, 0, 24)
-		pc = U32.plus_wrap(
-			old_PC,
-			U32.plus_wrap(
-				8,
-				if Bits.get_ith_bit_u32_certain(signed_immed_24, 23) {
-					U32.times_wrap(U32.bitwise_or(signed_immed_24, 0b111111_000000000000000000000000), 4)
-				} else {
-					U32.times_wrap(signed_immed_24, 4)
-				},
-			),
-		)
-		if Bits.get_ith_bit_u32_certain(op, 24) {
-			cpu_setReg(R15, cpu_setReg(R14, c, pc_inc(old_PC, 4))?, pc)
-		} else {
-			cpu_setReg(R15, c, pc)
-		}
-	} else {
-		Err(Branch_Type_Unknown)
-	}
-}
-
-arm_branch_exchange_execute : U32, ARM7TDMI -> Try(ARM7TDMI, [InvalidMode, Branch_Exchange_malformed, WTFisThis])
-arm_branch_exchange_execute = |op, c| {
-	if Bits.get_seg_of_u32_certain(op, 8, 12) != 0b1111_1111_1111 {
-		Err(Branch_Exchange_malformed)
-	} else {
-		rm = gpr_from_idx(U32.to_u8_wrap(Bits.get_seg_of_u32_certain(op, 0, 4)))?
-		rm_val = if rm != R15 {
-			cpu_getReg(rm, c)?
-		} else {
-			# Here we go again
-			pc_inc(cpu_getReg(rm, c)?, 8)
-		}
-		if Bits.get_seg_of_u32_certain(rm_val, 0, 2) == 2 {
-			Err(Branch_Exchange_malformed)
-		} else {
-			Ok({ ..cpu_setReg(R15, c, U32.bitwise_and(rm_val, 0xFFFFFFFE))?, cpsr: cpsr_setT(c.cpsr, Bits.get_ith_bit_u32_certain(rm_val, 0)) })
-		}
-	}
-}
-
-arm_single_data_transfer_execute : U32,
-ARM7TDMI -> Try(
-	Execution_state,
-	[
-		WTFisThis,
-		InvalidMode,
-		UNPREDICTABLE,
-	],
-)
+arm_single_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE])
 arm_single_data_transfer_execute = |op, c| {
-	sdt_offset : [Imm12(U32), Reg(GPR)] -> Try(U32, [UNPREDICTABLE, InvalidMode])
+	sdt_offset : [Imm12(U32), Reg(GPR)] -> U32
 	sdt_offset = |given| {
 		match given {
-			Reg(R15) => Err(UNPREDICTABLE)
-			Imm12(x) => Ok(x)
+			Imm12(x) => x
 			Reg(rm) => {
-				pre_shift = cpu_getReg(rm, c)?
+				pre_shift = if (rm == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rm, c)
 				shift_imm = Bits.get_seg_of_u32_certain(op, 7, 5).to_u8_wrap()
-				Ok(
-					data_processing_shift_by_immediate(
-						arm_data_processing_get_shift_type(op),
-						pre_shift,
-						shift_imm,
-						cpsr_getC(c.cpsr),
-					).val,
-				)
+				data_processing_shift_by_immediate(
+					arm_data_processing_get_shift_type(op),
+					pre_shift,
+					shift_imm,
+					cpsr_getC(c.cpsr),
+				).val
 			}
 		}
 	}
@@ -1408,10 +1380,10 @@ arm_single_data_transfer_execute = |op, c| {
 	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
 	u_bit = Bits.get_ith_bit_u32_certain(op, 23)
 	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
-	rd = get_gpr_12_15(op)?
-	rn = get_gpr_16_19(op)?
+	rd = get_gpr_12_15(op)
+	rn = get_gpr_16_19(op)
 	offset_src = if i_bit {
-		Reg(get_gpr_0_3(op)?)
+		Reg(get_gpr_0_3(op))
 	} else {
 		Imm12(Bits.get_seg_of_u32_certain(op, 0, 12))
 	}
@@ -1420,9 +1392,9 @@ arm_single_data_transfer_execute = |op, c| {
 			base = if rn == R15 {
 				pc_inc(c.regs.r15, 8)
 			} else {
-				cpu_getReg(rn, c)?
+				cpu_getReg(rn, c)
 			}
-			offset = sdt_offset(offset_src)?
+			offset = sdt_offset(offset_src)
 			adjusted = if u_bit {
 				U32.plus_wrap(base, offset)
 			} else {
@@ -1457,9 +1429,9 @@ arm_single_data_transfer_execute = |op, c| {
 			)
 		}
 		STR => {
-			rd_val = if (rd == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rd, c)?
-			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)?
-			offset = sdt_offset(offset_src)?
+			rd_val = if (rd == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rd, c)
+			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+			offset = sdt_offset(offset_src)
 			adjusted = if (u_bit) U32.plus_wrap(base, offset) else U32.minus_wrap(base, offset)
 			raw_addr = if (p_bit) adjusted else base
 			addr = raw_addr.bitwise_and(0xFFFFFFFC)
@@ -1472,7 +1444,7 @@ arm_single_data_transfer_execute = |op, c| {
 					val: rd_val,
 					continuation: StoreAndFinish({
 						wba: if w_bit or !(p_bit) {
-							if (rn == R15 or offset_src == Reg(rn)) return Err(UNPREDICTABLE)
+							if (rn == R15) return Err(UNPREDICTABLE)
 							WriteBack({ rn: rn, val: adjusted })
 						} else {
 							NoWriteBack
@@ -1484,9 +1456,9 @@ arm_single_data_transfer_execute = |op, c| {
 			)
 		}
 		STRB => {
-			rd_val = if (rd == R15) return Err(UNPREDICTABLE) else cpu_getReg(rd, c)?
-			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)?
-			offset = sdt_offset(offset_src)?
+			rd_val = if (rd == R15) return Err(UNPREDICTABLE) else cpu_getReg(rd, c)
+			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+			offset = sdt_offset(offset_src)
 			adjusted = if u_bit {
 				U32.plus_wrap(base, offset)
 			} else {
@@ -1502,7 +1474,7 @@ arm_single_data_transfer_execute = |op, c| {
 					val: rd_val,
 					continuation: StoreAndFinish({
 						wba: if w_bit or !(p_bit) {
-							if rn == R15 or rd == rn or offset_src == Reg(rn) {
+							if rn == R15 {
 								return Err(UNPREDICTABLE)
 							} else {
 								WriteBack({ rn: rn, val: adjusted })
@@ -1523,9 +1495,9 @@ arm_single_data_transfer_execute = |op, c| {
 				base = if rn == R15 {
 					pc_inc(c.regs.r15, 8)
 				} else {
-					cpu_getReg(rn, c)?
+					cpu_getReg(rn, c)
 				}
-				offset = sdt_offset(offset_src)?
+				offset = sdt_offset(offset_src)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1558,12 +1530,11 @@ arm_single_data_transfer_execute = |op, c| {
 			}
 		}
 		LDRT => {
-			if rd == R15 or rd == rn or rn == R15 {
+			if rd == R15 or rn == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = cpu_getReg(rn, c)?
-				if (offset_src == Reg(rn)) return Err(UNPREDICTABLE)
-				offset = sdt_offset(offset_src)?
+				base = cpu_getReg(rn, c)
+				offset = sdt_offset(offset_src)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1584,7 +1555,7 @@ arm_single_data_transfer_execute = |op, c| {
 									Bits.get_seg_of_u32_certain(base, 0, 2).to_u8_wrap(),
 								),
 							),
-							wba: WriteBack({ rn: rn, val: adjusted }),
+							wba: if (rn == rd) NoWriteBack else WriteBack({ rn: rn, val: adjusted }),
 							isThumb: False,
 						}),
 						access_kind: NonSequential,
@@ -1593,12 +1564,11 @@ arm_single_data_transfer_execute = |op, c| {
 			}
 		}
 		LDRBT => {
-			if rd == R15 or rd == rn or rn == R15 {
+			if rd == R15 or rn == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = cpu_getReg(rn, c)?
-				if (offset_src == Reg(rn)) return Err(UNPREDICTABLE)
-				offset = sdt_offset(offset_src)?
+				base = cpu_getReg(rn, c)
+				offset = sdt_offset(offset_src)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1614,7 +1584,7 @@ arm_single_data_transfer_execute = |op, c| {
 						continuation: SetRegAndFinish({
 							rd: rd,
 							rot: Identity,
-							wba: WriteBack({ rn: rn, val: adjusted }),
+							wba: if (rd == rn) NoWriteBack else WriteBack({ rn: rn, val: adjusted }),
 							isThumb: False,
 						}),
 						access_kind: NonSequential,
@@ -1626,15 +1596,14 @@ arm_single_data_transfer_execute = |op, c| {
 			rd_val = if rd == R15 {
 				pc_inc(c.regs.r15, 12)
 			} else {
-				cpu_getReg(rd, c)?
+				cpu_getReg(rd, c)
 			}
-			base = if rn == R15 or rd == rn {
+			base = if rn == R15 {
 				return Err(UNPREDICTABLE)
 			} else {
-				cpu_getReg(rn, c)?
+				cpu_getReg(rn, c)
 			}
-			if (offset_src == Reg(rn)) return Err(UNPREDICTABLE)
-			offset = sdt_offset(offset_src)?
+			offset = sdt_offset(offset_src)
 			adjusted = if u_bit {
 				U32.plus_wrap(base, offset)
 			} else {
@@ -1653,18 +1622,17 @@ arm_single_data_transfer_execute = |op, c| {
 			)
 		}
 		STRBT => {
-			rd_val = if rd == R15 or rd == rn {
+			rd_val = if rd == R15 {
 				return Err(UNPREDICTABLE)
 			} else {
-				cpu_getReg(rd, c)?
+				cpu_getReg(rd, c)
 			}
 			base = if rn == R15 {
 				return Err(UNPREDICTABLE)
 			} else {
-				cpu_getReg(rn, c)?
+				cpu_getReg(rn, c)
 			}
-			if (offset_src == Reg(rn)) return Err(UNPREDICTABLE)
-			offset = sdt_offset(offset_src)?
+			offset = sdt_offset(offset_src)
 			adjusted = if u_bit {
 				U32.plus_wrap(base, offset)
 			} else {
@@ -1718,26 +1686,18 @@ arm_single_data_transfer_decode = |op| {
 	}
 }
 
-arm_single_data_swap_execute : U32,
-ARM7TDMI -> Try(
-	Execution_state,
-	[
-		UNPREDICTABLE,
-		WTFisThis,
-		InvalidMode,
-	],
-)
+arm_single_data_swap_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE])
 arm_single_data_swap_execute = |op, c| {
-	rd = get_gpr_12_15(op)?
-	rn = get_gpr_16_19(op)?
-	rm = get_gpr_0_3(op)?
+	rd = get_gpr_12_15(op)
+	rn = get_gpr_16_19(op)
+	rm = get_gpr_0_3(op)
 	if rd == R15 or rn == R15 or rm == R15 {
 		# Somehow rn == rm / rn == rd is fine in GBA's arm7
 		Err(UNPREDICTABLE)
 	} else {
 		match arm_single_data_swap_decode(op) {
 			SWP => {
-				raw_addr = cpu_getReg(rn, c)?
+				raw_addr = cpu_getReg(rn, c)
 				bus_addr = raw_addr.bitwise_and(0xFFFFFFFC) # murder the last 2 bits to align addr val.
 				rot_val = Bits.get_seg_of_u32_certain(raw_addr, 0, 2)
 				Ok(
@@ -1749,7 +1709,7 @@ arm_single_data_swap_execute = |op, c| {
 						continuation: GetValfromMem({
 							rd: rd,
 							addr: bus_addr,
-							rm_val: cpu_getReg(rm, c)?,
+							rm_val: cpu_getReg(rm, c),
 							width: W32,
 							rot: RotRight(U32.to_u8_wrap(8 * rot_val)),
 							isThumb: False,
@@ -1759,7 +1719,7 @@ arm_single_data_swap_execute = |op, c| {
 				)
 			}
 			SWPB => {
-				bus_addr = cpu_getReg(rn, c)?
+				bus_addr = cpu_getReg(rn, c)
 				Ok(
 					R({
 						core: c,
@@ -1769,7 +1729,7 @@ arm_single_data_swap_execute = |op, c| {
 						continuation: GetValfromMem({
 							rd: rd,
 							addr: bus_addr,
-							rm_val: Bits.get_seg_of_u32_certain(cpu_getReg(rm, c)?, 0, 8),
+							rm_val: Bits.get_seg_of_u32_certain(cpu_getReg(rm, c), 0, 8),
 							width: W8,
 							rot: Identity,
 							isThumb: False,
@@ -1800,27 +1760,33 @@ arm_halfword_data_transfer_decode = |op| {
 	}
 }
 
-arm_halfword_data_transfer_execute : U32,
-ARM7TDMI -> Try(
-	Execution_state,
-	[
-		WTFisThis,
-		InvalidMode,
-		UNPREDICTABLE,
-		NoSPSR,
-	],
-)
+arm_halfword_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE])
 arm_halfword_data_transfer_execute = |op, c| {
 	i_bit = Bits.get_ith_bit_u32_certain(op, 22)
 	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
 	u_bit = Bits.get_ith_bit_u32_certain(op, 23)
 	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
-	rd = get_gpr_12_15(op)?
-	rn = get_gpr_16_19(op)?
+	rd = get_gpr_12_15(op)
+	rn = get_gpr_16_19(op)
+
+	offset = {
+		if i_bit {
+			immedL = Bits.get_seg_of_u32_certain(op, 0, 4)
+			immedH = Bits.get_seg_of_u32_certain(op, 8, 4)
+			U32.bitwise_or(U32.shl_wrap(immedH, 4), immedL)
+		} else {
+			if get_gpr_0_3(op) == R15 {
+				pc_inc(c.regs.r15, 8)
+			} else {
+				cpu_getReg(get_gpr_0_3(op), c)
+			}
+		}
+	}
+
 	match arm_halfword_data_transfer_decode(op) {
 		UndefinedInstruction => Ok(
 			arm_instructions_settle({
-				core: arm_undefined_instruction_execute(c)?,
+				core: arm_undefined_instruction_execute(c),
 				pc_status: PCWritten,
 				remaining_cycles: 0,
 			}),
@@ -1829,18 +1795,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)?
-				offset = if i_bit {
-					immedL = Bits.get_seg_of_u32_certain(op, 0, 4)
-					immedH = Bits.get_seg_of_u32_certain(op, 8, 4)
-					U32.bitwise_or(U32.shl_wrap(immedH, 4), immedL)
-				} else {
-					if get_gpr_0_3(op)? == R15 {
-						return Err(UNPREDICTABLE)
-					} else {
-						cpu_getReg(get_gpr_0_3(op)?, c)?
-					}
-				}
+				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1881,22 +1836,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if rn == R15 {
-					pc_inc(c.regs.r15, 8)
-				} else {
-					cpu_getReg(rn, c)?
-				}
-				offset = if i_bit {
-					immedL = Bits.get_seg_of_u32_certain(op, 0, 4)
-					immedH = Bits.get_seg_of_u32_certain(op, 8, 4)
-					U32.bitwise_or(U32.shl_wrap(immedH, 4), immedL)
-				} else {
-					if get_gpr_0_3(op)? == R15 {
-						return Err(UNPREDICTABLE)
-					} else {
-						cpu_getReg(get_gpr_0_3(op)?, c)?
-					}
-				}
+				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1936,18 +1876,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)?
-				offset = if i_bit {
-					immedL = Bits.get_seg_of_u32_certain(op, 0, 4)
-					immedH = Bits.get_seg_of_u32_certain(op, 8, 4)
-					U32.bitwise_or(U32.shl_wrap(immedH, 4), immedL)
-				} else {
-					if get_gpr_0_3(op)? == R15 {
-						return Err(UNPREDICTABLE)
-					} else {
-						cpu_getReg(get_gpr_0_3(op)?, c)?
-					}
-				}
+				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
 				adjusted = if u_bit {
 					U32.plus_wrap(base, offset)
 				} else {
@@ -1985,63 +1914,48 @@ arm_halfword_data_transfer_execute = |op, c| {
 			}
 		}
 		STRH => {
-			if rd == R15 {
-				Err(UNPREDICTABLE)
+			rd_val = if rd == R15 {
+				pc_inc(c.regs.r15, 12) # DDI 0084D 4.10.5
 			} else {
-				rd_val = Bits.get_seg_of_u32_certain(cpu_getReg(rd, c)?, 0, 16)
-				base = if rn == R15 {
-					pc_inc(c.regs.r15, 8)
-				} else {
-					cpu_getReg(rn, c)?
-				}
-				offset = if i_bit {
-					immedL = Bits.get_seg_of_u32_certain(op, 0, 4)
-					immedH = Bits.get_seg_of_u32_certain(op, 8, 4)
-					U32.bitwise_or(U32.shl_wrap(immedH, 4), immedL)
-				} else {
-					if get_gpr_0_3(op)? == R15 {
-						return Err(UNPREDICTABLE)
-					} else {
-						cpu_getReg(get_gpr_0_3(op)?, c)?
-					}
-				}
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = if p_bit {
-					adjusted
-				} else {
-					if (w_bit) return Err(UNPREDICTABLE) else base
-				}
-				Ok(
-					W({
-						core: c,
-						# https://mgba-emu.github.io/gbatek/gba.html#armcpumemoryalignments
-						# On unaligned(odd) addr, it should not panic
-						# Instead it's bit 0 will be ignored
-						# However WBA val will not be forcefully aligned
-						addr: addr.bitwise_and(0xFFFFFFFE),
-						addr_low: addr.to_u8_wrap().bitwise_and(1),
-						width: W16,
-						val: rd_val,
-						continuation: StoreAndFinish({
-							wba: if w_bit or !(p_bit) {
-								if rn == R15 or (!i_bit and get_gpr_0_3(op)? == rn) {
-									return Err(UNPREDICTABLE)
-								} else {
-									WriteBack({ rn: rn, val: adjusted })
-								}
-							} else {
-								NoWriteBack
-							},
-							isThumb: False,
-						}),
-						access_kind: NonSequential,
-					}),
-				)
+				cpu_getReg(rd, c)
+			}.bitwise_and(0xFFFF)
+			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+			adjusted = if u_bit {
+				U32.plus_wrap(base, offset)
+			} else {
+				U32.minus_wrap(base, offset)
 			}
+			addr = if p_bit {
+				adjusted
+			} else {
+				if (w_bit) return Err(UNPREDICTABLE) else base
+			}
+			Ok(
+				W({
+					core: c,
+					# https://mgba-emu.github.io/gbatek/gba.html#armcpumemoryalignments
+					# On unaligned(odd) addr, it should not panic
+					# Instead it's bit 0 will be ignored
+					# However WBA val will not be forcefully aligned
+					addr: addr.bitwise_and(0xFFFFFFFE),
+					addr_low: addr.to_u8_wrap().bitwise_and(1),
+					width: W16,
+					val: rd_val,
+					continuation: StoreAndFinish({
+						wba: if w_bit or !(p_bit) {
+							if rn == R15 {
+								return Err(UNPREDICTABLE)
+							} else {
+								WriteBack({ rn: rn, val: adjusted })
+							}
+						} else {
+							NoWriteBack
+						},
+						isThumb: False,
+					}),
+					access_kind: NonSequential,
+				}),
+			)
 		}
 	}
 }
@@ -2049,16 +1963,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 arm_block_data_transfer_decode : U32 -> ArmBlockDataTransferOpCode
 arm_block_data_transfer_decode = |op| if (Bits.get_ith_bit_u32_certain(op, 20)) LDM else STM
 
-arm_block_data_transfer_execute : U32,
-ARM7TDMI -> Try(
-	Execution_state,
-	[
-		UNPREDICTABLE,
-		InvalidMode,
-		WTFisThis,
-		NoSPSR,
-	],
-)
+arm_block_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE, NoSPSR, InvalidMode])
 arm_block_data_transfer_execute = |op, c| {
 	rn_included = |x| {
 		Bits.get_ith_bit_u32_certain(x, Bits.get_seg_of_u32_certain(x, 16, 4).to_u8_wrap())
@@ -2072,7 +1977,7 @@ arm_block_data_transfer_execute = |op, c| {
 	} else {
 		Bits.get_seg_of_u32_certain(op, 0, 16)
 	}
-	rn = get_gpr_16_19(op)?
+	rn = get_gpr_16_19(op)
 	if rn == R15 {
 		Err(UNPREDICTABLE)
 	} else {
@@ -2081,7 +1986,7 @@ arm_block_data_transfer_execute = |op, c| {
 		u_bit = Bits.get_ith_bit_u32_certain(op, 23)
 		w_bit = Bits.get_ith_bit_u32_certain(op, 21)
 		mode = cpsr_getMode(c.cpsr)?
-		base = cpu_getReg(rn, c)?
+		base = cpu_getReg(rn, c)
 		aligned_base = (base // 4) * 4
 		span = if no_reg_selected {
 			0x40.U32 # Yes, rather than 4, its 64. No idea why but hardware just behaves like this.
@@ -2151,7 +2056,7 @@ arm_block_data_transfer_execute = |op, c| {
 				}
 			}
 			STM => {
-				first_reg = gpr_from_idx(U32.count_trailing_zero_bits(mask))?
+				first_reg = gpr_from_low4(U32.count_trailing_zero_bits(mask))
 				if s_bit and ((mode == User or mode == Sys) or w_bit) {
 					Err(UNPREDICTABLE)
 				} else {
@@ -2164,7 +2069,7 @@ arm_block_data_transfer_execute = |op, c| {
 							val: if first_reg == R15 {
 								pc_inc(c.regs.r15, 12)
 							} else if !s_bit {
-								cpu_getReg(first_reg, c)?
+								cpu_getReg(first_reg, c)
 							} else {
 								regs_get(first_reg, User, c.regs)
 							},
@@ -2184,24 +2089,24 @@ arm_block_data_transfer_execute = |op, c| {
 	}
 }
 
-arm_software_interrupt_execute : ARM7TDMI -> Try(ARM7TDMI, [InvalidMode, NoSPSR])
+arm_software_interrupt_execute : ARM7TDMI -> ARM7TDMI
 arm_software_interrupt_execute = |c| {
-	pc_val = cpu_getReg(R15, c)?
+	pc_val = cpu_getReg(R15, c)
 	r14_svc_new_val = pc_inc(pc_val, 4)
 	old_cpsr = c.cpsr
 	new_cpsr = cpsr_setI(cpsr_setT(cpsr_setMode(Sup, old_cpsr), Bool.False), Bool.True)
-	c_sup = { ..c, cpsr: new_cpsr }
-	cpu_setSPSR(cpu_setReg(R15, cpu_setReg(R14, c_sup, r14_svc_new_val)?, 0x8)?, old_cpsr)
+	c_sup = { ..c, cpsr: new_cpsr, spsr_svc: old_cpsr } # Since we know it's SUP mode just set it directly
+	cpu_setReg(R15, cpu_setReg(R14, c_sup, r14_svc_new_val), 0x8) # Avoided a Monad rtn
 }
 
-arm_undefined_instruction_execute : ARM7TDMI -> Try(ARM7TDMI, [InvalidMode, NoSPSR])
+arm_undefined_instruction_execute : ARM7TDMI -> ARM7TDMI
 arm_undefined_instruction_execute = |c| {
-	pc_val = cpu_getReg(R15, c)?
+	pc_val = cpu_getReg(R15, c)
 	r14_und_new_val = pc_inc(pc_val, 4)
 	old_cpsr = c.cpsr
 	new_cpsr = cpsr_setI(cpsr_setT(cpsr_setMode(Undefined, old_cpsr), Bool.False), Bool.True)
-	c_und = { ..c, cpsr: new_cpsr }
-	cpu_setSPSR(cpu_setReg(R15, cpu_setReg(R14, c_und, r14_und_new_val)?, 0x4)?, old_cpsr)
+	c_und = { ..c, cpsr: new_cpsr, spsr_und: old_cpsr }
+	cpu_setReg(R15, cpu_setReg(R14, c_und, r14_und_new_val), 0x4)
 }
 
 condition_pass : Conds, U32 -> Bool
@@ -2286,25 +2191,21 @@ thumb_instructions_execute = |op, c| {
 	match cond {
 		DataProcessing => Ok(thumb_instructions_settle(thumb_data_processing_execute(op, c)?))
 		Branch => Ok(thumb_instructions_settle(thumb_branch_execute(op, c)?))
-		SoftwareInterrupt => Ok(thumb_instructions_settle(thumb_software_interrupt_execute(c)?))
-		UndefinedInstruction => Ok(thumb_instructions_settle(thumb_undefined_instruction_execute(c)?))
+		SoftwareInterrupt => Ok(thumb_instructions_settle(thumb_software_interrupt_execute(c)))
+		UndefinedInstruction => Ok(thumb_instructions_settle(thumb_undefined_instruction_execute(c)))
 		LoadStore => thumb_load_store_execute(op, c)
-		LoadStoreMultiple => thumb_block_data_transfer_execute(op, c)
-		PushPop => thumb_push_pop_execute(op, c)
+		LoadStoreMultiple => Ok(thumb_block_data_transfer_execute(op, c))
+		PushPop => Ok(thumb_push_pop_execute(op, c))
 	}
 }
 
-thumb_push_pop_execute : U16,
-ARM7TDMI -> Try(
-	Execution_state,
-	[InvalidMode, WTFisThis],
-)
+thumb_push_pop_execute : U16, ARM7TDMI -> Execution_state
 thumb_push_pop_execute = |op, c| {
 	sharp_reg = |x| {
 		U16.count_one_bits(Bits.get_seg_of_u16_certain(x, 0, 9))
 	}
 	no_reg_selected = Bits.bits_match_16(op, 0b1_1111_1111, 0)
-	sp = cpu_getReg(R13, c)?
+	sp = cpu_getReg(R13, c)
 	base = sp
 	aligned_base = (base // 4) * 4
 	span = if (no_reg_selected) 0x40 else U8.to_u32(sharp_reg(op)) * 4
@@ -2313,73 +2214,67 @@ thumb_push_pop_execute = |op, c| {
 			mask = if no_reg_selected {
 				0x8000
 			} else {
-				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32() + (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 15) else 0)
+				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
+					+ (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 15) else 0)
 			}
-			Ok(
-				R({
-					core: c,
-					addr: aligned_base,
-					addr_low: base.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					continuation: LoadMultiple({
-						mask: mask,
-						next_addr: base.plus_wrap(4),
-						wba: WriteBack({
-							rn: R13,
-							val: base.plus_wrap(span),
-						}),
-						kind: CurrentBank,
-						isThumb: True,
-						remaining_cycles: if (no_reg_selected) 0 else 1,
+			R({
+				core: c,
+				addr: aligned_base,
+				addr_low: base.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				continuation: LoadMultiple({
+					mask: mask,
+					next_addr: base.plus_wrap(4),
+					wba: WriteBack({
+						rn: R13,
+						val: base.plus_wrap(span),
 					}),
-					access_kind: NonSequential,
+					kind: CurrentBank,
+					isThumb: True,
+					remaining_cycles: if (no_reg_selected) 0 else 1,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		False => {
 			# PUSH
 			mask = if no_reg_selected {
 				0x8000
 			} else {
-				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32() + (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 14) else 0)
+				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
+					+ (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 14) else 0)
 			}
-			first_reg = gpr_from_idx(U32.count_trailing_zero_bits(mask))?
+			first_reg = gpr_from_low4(U32.count_trailing_zero_bits(mask))
 			raw_start = sp.minus_wrap(span) # might be unaligned
-			Ok(
-				W({
-					core: c,
-					addr: raw_start.bitwise_and(0xFFFF_FFFC),
-					addr_low: raw_start.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					val: if first_reg == R15 {
-						pc_inc(c.regs.r15, 6)
-					} else {
-						cpu_getReg(first_reg, c)?
-					},
-					continuation: WriteMultiple({
-						mask: mask,
-						next_addr: raw_start.plus_wrap(4),
-						wba: WriteBack({
-							rn: R13,
-							val: raw_start,
-						}),
-						kind: CurrentBank,
-						isThumb: True,
+			W({
+				core: c,
+				addr: raw_start.bitwise_and(0xFFFF_FFFC),
+				addr_low: raw_start.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				val: if first_reg == R15 {
+					pc_inc(c.regs.r15, 6)
+				} else {
+					cpu_getReg(first_reg, c)
+				},
+				continuation: WriteMultiple({
+					mask: mask,
+					next_addr: raw_start.plus_wrap(4),
+					wba: WriteBack({
+						rn: R13,
+						val: raw_start,
 					}),
-					access_kind: NonSequential,
+					kind: CurrentBank,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 	}
 }
 
-thumb_block_data_transfer_execute : U16,
-ARM7TDMI -> Try(
-	Execution_state,
-	[InvalidMode, WTFisThis],
-)
+thumb_block_data_transfer_execute : U16, ARM7TDMI -> Execution_state
 thumb_block_data_transfer_execute = |op, c| {
-	rn = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())?
+	rn = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())
 	rn_included = |x| {
 		Bits.get_ith_bit_u16_certain(x, Bits.get_seg_of_u16_certain(x, 8, 3).to_u8_wrap())
 	}
@@ -2387,14 +2282,14 @@ thumb_block_data_transfer_execute = |op, c| {
 		U16.count_one_bits(Bits.get_seg_of_u16_certain(x, 0, 8))
 	}
 	no_reg_selected = Bits.bits_match_16(op, 0b1111_1111, 0)
-	mask = if no_reg_selected {
-		0b1000_0000_0000_0000
+	mask = if no_reg_selected { # Again, no way # of trailing zeros of mask > 15
+		0b1000_0000_0000_0000 # Lowest set bit is 0..7 or 15
 		# That's right, when not selected, you will by default selecting R15
 		# While the OG range of thumb mode is R0 - R7, Magic!
 	} else {
 		Bits.get_seg_of_u16_certain(op, 0, 8)
 	}
-	base = cpu_getReg(rn, c)?
+	base = cpu_getReg(rn, c)
 	aligned_base = (base // 4) * 4
 	span = if (no_reg_selected) 0x40.U32 else U8.to_u32(sharp_reg(op)) * 4
 
@@ -2404,99 +2299,90 @@ thumb_block_data_transfer_execute = |op, c| {
 	})
 	match Bits.get_ith_bit_u16_certain(op, 11) {
 		True => {
-			Ok(
-				R({
-					core: c,
-					addr: aligned_base,
-					addr_low: base.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					continuation: LoadMultiple({
-						mask: mask.to_u32(),
-						next_addr: base.plus_wrap(4),
-						wba: if (rn_included(op)) NoWriteBack else potential_wba,
-						kind: CurrentBank,
-						isThumb: True,
-						remaining_cycles: if (no_reg_selected) 0 else 1,
-					}),
-					access_kind: NonSequential,
+			R({
+				core: c,
+				addr: aligned_base,
+				addr_low: base.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				continuation: LoadMultiple({
+					mask: mask.to_u32(),
+					next_addr: base.plus_wrap(4),
+					wba: if (rn_included(op)) NoWriteBack else potential_wba,
+					kind: CurrentBank,
+					isThumb: True,
+					remaining_cycles: if (no_reg_selected) 0 else 1,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		False => {
 			# STMIA
-			first_reg = gpr_from_idx(U16.count_trailing_zero_bits(mask))?
-			Ok(
-				W({
-					core: c,
-					addr: aligned_base,
-					addr_low: base.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					val: if first_reg == R15 {
-						pc_inc(c.regs.r15, 6) # mGBA and nanoBoy all do this
-					} else {
-						cpu_getReg(first_reg, c)?
-					},
-					continuation: WriteMultiple({
-						mask: mask.to_u32(),
-						next_addr: base.plus_wrap(4),
-						wba: potential_wba,
-						kind: CurrentBank,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			first_reg = gpr_from_low4(U16.count_trailing_zero_bits(mask))
+			W({
+				core: c,
+				addr: aligned_base,
+				addr_low: base.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				val: if first_reg == R15 {
+					pc_inc(c.regs.r15, 6) # mGBA and nanoBoy all do this
+				} else {
+					cpu_getReg(first_reg, c)
+				},
+				continuation: WriteMultiple({
+					mask: mask.to_u32(),
+					next_addr: base.plus_wrap(4),
+					wba: potential_wba,
+					kind: CurrentBank,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 	}
 }
 
-thumb_undefined_instruction_execute : ARM7TDMI -> Try(ARM7TDMI.Execution_outcome, [InvalidMode, NoSPSR])
+thumb_undefined_instruction_execute : ARM7TDMI -> ARM7TDMI.Execution_outcome
 thumb_undefined_instruction_execute = |c| {
-	pc_val = cpu_getReg(R15, c)?
+	pc_val = cpu_getReg(R15, c)
 	r14_und_new_val = pc_inc(pc_val, 2)
 	old_cpsr = c.cpsr
 	new_cpsr = cpsr_setI(cpsr_setT(cpsr_setMode(Undefined, old_cpsr), Bool.False), Bool.True)
-	c_und = { ..c, cpsr: new_cpsr }
-	Ok({
-		core: cpu_setSPSR(cpu_setReg(R15, cpu_setReg(R14, c_und, r14_und_new_val)?, 0x4)?, old_cpsr)?,
+	c_und = { ..c, cpsr: new_cpsr, spsr_und: old_cpsr }
+	{
+		core: cpu_setReg(R15, cpu_setReg(R14, c_und, r14_und_new_val), 0x4),
 		pc_status: PCWritten,
 		remaining_cycles: 0,
-	})
+	}
 }
 
-thumb_software_interrupt_execute : ARM7TDMI -> Try(Execution_outcome, [InvalidMode, NoSPSR])
+thumb_software_interrupt_execute : ARM7TDMI -> Execution_outcome
 thumb_software_interrupt_execute = |c| {
-	pc_val = cpu_getReg(R15, c)?
+	pc_val = cpu_getReg(R15, c)
 	r14_svc_new_val = pc_inc(pc_val, 2)
 	old_cpsr = c.cpsr
 	new_cpsr = cpsr_setI(cpsr_setT(cpsr_setMode(Sup, old_cpsr), Bool.False), Bool.True)
-	c_sup = { ..c, cpsr: new_cpsr }
-	Ok({
-		core: cpu_setSPSR(cpu_setReg(R15, cpu_setReg(R14, c_sup, r14_svc_new_val)?, 0x8)?, old_cpsr)?,
+	c_sup = { ..c, cpsr: new_cpsr, spsr_svc: old_cpsr }
+	{
+		core: cpu_setReg(R15, cpu_setReg(R14, c_sup, r14_svc_new_val), 0x8),
 		pc_status: PCWritten,
 		remaining_cycles: 0,
-	})
+	}
 }
 
 thumb_branch_execute : U16,
 ARM7TDMI -> Try(
 	Execution_outcome,
-	[
-		InvalidMode,
-		Branch_Type_Unknown,
-		WTFisThis,
-		UNPREDICTABLE,
-	],
+	[Branch_Type_Unknown, UNPREDICTABLE],
 )
 thumb_branch_execute = |op, c| {
 	if Bits.bits_match_16(op, 0b11111_00000000000, 0b11100_00000000000) {
-		old_PC = cpu_getReg(R15, c)?
+		old_PC = cpu_getReg(R15, c)
 		signed_immed_11 = Bits.get_seg_of_u16_certain(op, 0, 11)
 		extended_immed = Bits.signed_extend_u32(signed_immed_11.to_u32(), 11)
 		pc = U32.plus_wrap(old_PC.plus_wrap(4), extended_immed.shl_wrap(1))
-		Ok({ core: cpu_setReg(R15, c, pc)?, pc_status: PCWritten, remaining_cycles: 0 })
+		Ok({ core: cpu_setReg(R15, c, pc), pc_status: PCWritten, remaining_cycles: 0 })
 	} else if Bits.bits_match_16(op, 0b1111_000000000000, 0b1101_000000000000) {
-		old_PC = cpu_getReg(R15, c)?
+		old_PC = cpu_getReg(R15, c)
 		signed_immed_8 = Bits.get_seg_of_u16_certain(op, 0, 8)
 		extended_immed = Bits.signed_extend_u32(signed_immed_8.to_u32(), 8)
 		cond_val = Bits.get_seg_of_u16_certain(op, 8, 4)
@@ -2505,7 +2391,7 @@ thumb_branch_execute = |op, c| {
 		cond = arm_opcode_parse_cond(cond_val.to_u32().shl_wrap(28))
 		if condition_pass(cond, c.cpsr) {
 			Ok({
-				core: cpu_setReg(R15, c, U32.plus_wrap(old_PC.plus_wrap(4), extended_immed.shl_wrap(1)))?,
+				core: cpu_setReg(R15, c, U32.plus_wrap(old_PC.plus_wrap(4), extended_immed.shl_wrap(1))),
 				pc_status: PCWritten,
 				remaining_cycles: 0,
 			})
@@ -2513,15 +2399,13 @@ thumb_branch_execute = |op, c| {
 			Ok({ core: c, pc_status: PCSequential, remaining_cycles: 0 })
 		}
 	} else if Bits.bits_match_16(op, 0b111111111_0_000_111, 0b010001110_0_000_000) {
-		rm = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 3, 4).to_u8_wrap())?
-		rm_val = cpu_getReg(rm, c)?.plus_wrap(
-			if (rm == R15) 4 else 0,
-		)
+		rm = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 3, 4).to_u8_wrap())
+		rm_val = cpu_getReg(rm, c).plus_wrap(if (rm == R15) 4 else 0)
 		if Bits.get_seg_of_u32_certain(rm_val, 0, 2) == 0b10 {
 			Err(UNPREDICTABLE)
 		} else {
 			new_cpsr = cpsr_setT(c.cpsr, Bits.get_ith_bit_u32_certain(rm_val, 0))
-			pc_update = cpu_setReg(R15, c, Bits.get_seg_of_u32_certain(rm_val, 1, 31).shl_wrap(1))?
+			pc_update = cpu_setReg(R15, c, Bits.get_seg_of_u32_certain(rm_val, 1, 31).shl_wrap(1))
 			Ok({
 				core: { ..pc_update, cpsr: new_cpsr },
 				pc_status: PCWritten,
@@ -2532,19 +2416,19 @@ thumb_branch_execute = |op, c| {
 		# Thumb BL
 		h = Bits.get_seg_of_u16_certain(op, 11, 2)
 		offset_11 = Bits.get_seg_of_u16_certain(op, 0, 11).to_u32()
-		old_PC = cpu_getReg(R15, c)?
+		old_PC = cpu_getReg(R15, c)
 		if h == 0b10 {
 			extended_immed = Bits.signed_extend_u32(offset_11, 11)
 			Ok({
-				core: cpu_setReg(R14, c, old_PC.plus_wrap(extended_immed.shl_wrap(12)).plus_wrap(4))?,
+				core: cpu_setReg(R14, c, old_PC.plus_wrap(extended_immed.shl_wrap(12)).plus_wrap(4)),
 				pc_status: PCSequential,
 				remaining_cycles: 0,
 			})
 		} else if h == 0b11 {
-			pc = cpu_getReg(R14, c)?.plus_wrap(offset_11.shl_wrap(1))
+			pc = cpu_getReg(R14, c).plus_wrap(offset_11.shl_wrap(1))
 			r14_val = old_PC.plus_wrap(2).bitwise_or(0b1)
 			Ok({
-				core: cpu_setReg(R15, cpu_setReg(R14, c, r14_val)?, pc)?,
+				core: cpu_setReg(R15, cpu_setReg(R14, c, r14_val), pc),
 				pc_status: PCWritten,
 				remaining_cycles: 0,
 			})
@@ -2795,9 +2679,9 @@ thumb_data_processing_execute = |i, c| {
 					base = 0b1110_00000001_0000_0000_0000_1001_0000
 					equiv_op = base + rdrn.shl_wrap(16) + rdrn.shl_wrap(8) + rmrs
 					return Ok({
-						core: arm_multiply_execute(equiv_op, c)?,
+						core: arm_multiply_execute(equiv_op, c),
 						pc_status: PCSequential,
-						remaining_cycles: multiply_cycles(equiv_op, c, False)?,
+						remaining_cycles: multiply_cycles(equiv_op, c, False),
 					})
 				}
 				BIC => {
@@ -2824,7 +2708,7 @@ thumb_data_processing_execute = |i, c| {
 				tmp = shift_immediate.times_wrap(4)
 				rd_new_val = pc_aligned.plus_wrap(tmp)
 				return Ok({
-					core: cpu_setReg(gpr_from_idx(rd.to_u8_wrap())?, c, rd_new_val)?,
+					core: cpu_setReg(gpr_from_low4(rd.to_u8_wrap()), c, rd_new_val),
 					pc_status: PCSequential,
 					remaining_cycles: 0,
 				})
@@ -2849,27 +2733,23 @@ thumb_data_processing_execute = |i, c| {
 			h2 = Bits.get_seg_of_u16_certain(i, 6, 1).to_u32()
 			rm = Bits.get_seg_of_u16_certain(i, 3, 3).to_u32()
 			rdrn = Bits.get_seg_of_u16_certain(i, 0, 3).to_u32()
-			rm_exact = gpr_from_idx((h2.shl_wrap(3) + rm).to_u8_wrap())?
-			rm_val = cpu_getReg(rm_exact, c)?.plus_wrap(
-				if (rm_exact == R15) 4 else 0,
-			)
+			rm_exact = gpr_from_low4((h2.shl_wrap(3) + rm).to_u8_wrap())
+			rm_val = cpu_getReg(rm_exact, c).plus_wrap(if (rm_exact == R15) 4 else 0)
 			match op.code {
 				ADD => {
 					if (h1 == 0 and h1 == h2) return Err(UNPREDICTABLE)
-					rd = gpr_from_idx((h1.shl_wrap(3) + rdrn).to_u8_wrap())?
-					rd_val = cpu_getReg(rd, c)?.plus_wrap(
-						if (rd == R15) 4 else 0,
-					)
+					rd = gpr_from_low4((h1.shl_wrap(3) + rdrn).to_u8_wrap())
+					rd_val = cpu_getReg(rd, c).plus_wrap(if (rd == R15) 4 else 0)
 					res = rd_val.plus_wrap(rm_val)
 					if rd == R15 {
 						return Ok({
-							core: cpu_setReg(rd, c, res.bitwise_and(0xFFFFFFFE))?, # 'When R15 is written, bit0 is IGNORED...'
+							core: cpu_setReg(rd, c, res.bitwise_and(0xFFFFFFFE)), # 'When R15 is written, bit0 is IGNORED...'
 							pc_status: PCWritten,
 							remaining_cycles: 0,
 						})
 					} else {
 						return Ok({
-							core: cpu_setReg(rd, c, res)?,
+							core: cpu_setReg(rd, c, res),
 							pc_status: PCSequential,
 							remaining_cycles: 0,
 						})
@@ -2877,16 +2757,16 @@ thumb_data_processing_execute = |i, c| {
 				}
 				MOV => {
 					if (h1 == 0 and h1 == h2) return Err(UNPREDICTABLE)
-					rd = gpr_from_idx((h1.shl_wrap(3) + rdrn).to_u8_wrap())?
+					rd = gpr_from_low4((h1.shl_wrap(3) + rdrn).to_u8_wrap())
 					if rd == R15 {
 						return Ok({
-							core: cpu_setReg(rd, c, rm_val.bitwise_and(0xFFFFFFFE))?,
+							core: cpu_setReg(rd, c, rm_val.bitwise_and(0xFFFFFFFE)),
 							pc_status: PCWritten,
 							remaining_cycles: 0,
 						})
 					} else {
 						return Ok({
-							core: cpu_setReg(rd, c, rm_val)?,
+							core: cpu_setReg(rd, c, rm_val),
 							pc_status: PCSequential,
 							remaining_cycles: 0,
 						})
@@ -2894,12 +2774,11 @@ thumb_data_processing_execute = |i, c| {
 				}
 				CMP => {
 					if ((h1 == 0 and h1 == h2) or (h1 == 1 and rdrn == 0b111)) return Err(UNPREDICTABLE)
-					rn = gpr_from_idx((h1.shl_wrap(3) + rdrn).to_u8_wrap())?
-					rn_val = cpu_getReg(rn, c)?.plus_wrap(
-						if (rn == R15) 4 else 0,
-					)
+					rn = gpr_from_low4((h1.shl_wrap(3) + rdrn).to_u8_wrap())
+					rn_val = cpu_getReg(rn, c) # rn cannot be R15 here or err will be tossed
 					# plus is minus, unsigned is signed, ....and I cannot make another joke.
-					intermediate_res = Bits.add_with_carry(rn_val, rm_val.bitwise_not(), True)
+					intermediate_res =
+						Bits.add_with_carry(rn_val, rm_val.bitwise_not(), True)
 					return Ok({
 						core: { ..c, cpsr: cpsr_setNZCV(c.cpsr, intermediate_res) },
 						pc_status: PCSequential,
@@ -2913,8 +2792,7 @@ thumb_data_processing_execute = |i, c| {
 	}
 	arm_data_processing_execute(arm_opcode, c).map_err(
 		|e| match e {
-			UB_ShiftbyPC | NoSPSR => WTFisThis # Shouldnt happen in thumb cases
-			WTFisThis => WTFisThis
+			NoSPSR => WTFisThis # Shouldnt happen in thumb cases
 			InvalidMode => InvalidMode
 		},
 	)
@@ -2976,16 +2854,16 @@ thumb_load_store_decode = |i| {
 thumb_load_store_execute : U16,
 ARM7TDMI -> Try(
 	Execution_state,
-	[WTFisThis, InvalidMode, UNPREDICTABLE],
+	[WTFisThis, UNPREDICTABLE],
 )
 thumb_load_store_execute = |i, c| {
 	op = thumb_load_store_decode(i)
 	match op.format {
 		Format3 => {
-			thumb_load_literal_execute(i, c)
+			Ok(thumb_load_literal_execute(i, c))
 		}
 		Format4 => {
-			thumb_load_store_sp_relative_execute(i, c)
+			Ok(thumb_load_store_sp_relative_execute(i, c))
 		}
 		Format1 => {
 			thumb_load_store_immediate_execute(i, c, op)
@@ -2997,134 +2875,123 @@ thumb_load_store_execute = |i, c| {
 	}
 }
 
-thumb_load_store_immediate_execute : U16, ARM7TDMI, Thumb_LoadStoreOpCode -> Try(Execution_state, [InvalidMode, WTFisThis])
+thumb_load_store_immediate_execute : U16, ARM7TDMI, Thumb_LoadStoreOpCode -> Try(Execution_state, [WTFisThis])
 thumb_load_store_immediate_execute = |op, c, t| {
-	rd = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 0, 3).to_u8_wrap())?
-	rn = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 3, 3).to_u8_wrap())?
-	rn_val = cpu_getReg(rn, c)?
+	rd = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 0, 3).to_u8_wrap())
+	rn = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 3, 3).to_u8_wrap())
+	rn_val = cpu_getReg(rn, c)
 	immed_5 = Bits.get_seg_of_u16_certain(op, 6, 5).to_u32()
-	match t.code {
+	state = match t.code {
 		LDR => {
 			addr = rn_val.plus_wrap(immed_5.times_wrap(4))
-			Ok(
-				R({
-					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFC),
-					addr_low: addr.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					continuation: SetRegAndFinish({
-						rd: rd,
-						rot: RotRight((addr.bitwise_and(0b11).times_wrap(8)).to_u8_wrap()),
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			R({
+				core: c,
+				addr: addr.bitwise_and(0xFFFF_FFFC),
+				addr_low: addr.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				continuation: SetRegAndFinish({
+					rd: rd,
+					rot: RotRight((addr.bitwise_and(0b11).times_wrap(8)).to_u8_wrap()),
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		STR => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			addr = rn_val.plus_wrap(immed_5.times_wrap(4))
-			Ok(
-				W({
-					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFF - 3),
-					addr_low: addr.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					val: rd_val,
-					continuation: StoreAndFinish({
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			W({
+				core: c,
+				addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+				addr_low: addr.to_u8_wrap().bitwise_and(3),
+				width: W32,
+				val: rd_val,
+				continuation: StoreAndFinish({
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		LDRB => {
 			addr = rn_val.plus_wrap(immed_5)
-			Ok(
-				R({
-					core: c,
-					addr: addr,
-					addr_low: 0,
-					width: W8,
-					continuation: SetRegAndFinish({
-						rd: rd,
-						rot: Identity,
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			R({
+				core: c,
+				addr: addr,
+				addr_low: 0,
+				width: W8,
+				continuation: SetRegAndFinish({
+					rd: rd,
+					rot: Identity,
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		STRB => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			addr = rn_val.plus_wrap(immed_5)
-			Ok(
-				W({
-					core: c,
-					addr: addr,
-					addr_low: 0,
-					width: W8,
-					val: rd_val,
-					continuation: StoreAndFinish({
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			W({
+				core: c,
+				addr: addr,
+				addr_low: 0,
+				width: W8,
+				val: rd_val,
+				continuation: StoreAndFinish({
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		LDRH => {
 			addr = rn_val.plus_wrap(immed_5.times_wrap(2))
 			odd_addr = Bits.get_ith_bit_u32_certain(addr, 0)
-			Ok(
-				R({
-					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFE),
-					addr_low: if (odd_addr) 1 else 0,
-					width: W16,
-					continuation: SetRegAndFinish({
-						rd: rd,
-						rot: if (odd_addr) RotRight(8) else Identity,
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			R({
+				core: c,
+				addr: addr.bitwise_and(0xFFFF_FFFE),
+				addr_low: if (odd_addr) 1 else 0,
+				width: W16,
+				continuation: SetRegAndFinish({
+					rd: rd,
+					rot: if (odd_addr) RotRight(8) else Identity,
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
 		STRH => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			# Similar to ARM mode STRH, align to even num
 			addr = rn_val.plus_wrap(immed_5.times_wrap(2))
-			Ok(
-				W({
-					core: c,
-					addr: addr.bitwise_and(0xFFFFFFFE),
-					addr_low: addr.bitwise_and(1).to_u8_wrap(),
-					width: W16,
-					val: rd_val,
-					continuation: StoreAndFinish({
-						wba: NoWriteBack,
-						isThumb: True,
-					}),
-					access_kind: NonSequential,
+			W({
+				core: c,
+				addr: addr.bitwise_and(0xFFFFFFFE),
+				addr_low: addr.to_u8_wrap().bitwise_and(1),
+				width: W16,
+				val: rd_val,
+				continuation: StoreAndFinish({
+					wba: NoWriteBack,
+					isThumb: True,
 				}),
-			)
+				access_kind: NonSequential,
+			})
 		}
-		_ => Err(WTFisThis)
+		_ => return Err(WTFisThis)
 	}
+	Ok(state)
 }
 
-thumb_load_store_register_offset_execute : U16, ARM7TDMI, Thumb_LoadStoreOpCode -> Try(Execution_state, [InvalidMode, WTFisThis])
+thumb_load_store_register_offset_execute : U16, ARM7TDMI, Thumb_LoadStoreOpCode -> Try(Execution_state, [WTFisThis])
 thumb_load_store_register_offset_execute = |op, c, t| {
-	rd = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 0, 3).to_u8_wrap())?
-	rn = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 3, 3).to_u8_wrap())?
-	rm = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 6, 3).to_u8_wrap())?
-	rn_val = cpu_getReg(rn, c)?
-	rm_val = cpu_getReg(rm, c)?
+	rd = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 0, 3).to_u8_wrap())
+	rn = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 3, 3).to_u8_wrap())
+	rm = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 6, 3).to_u8_wrap())
+	rn_val = cpu_getReg(rn, c)
+	rm_val = cpu_getReg(rm, c)
 	addr = rn_val.plus_wrap(rm_val)
 	match t.code {
 		LDR => {
@@ -3219,11 +3086,11 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 			)
 		}
 		STR => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			Ok(
 				W({
 					core: c,
-					addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+					addr: addr.bitwise_and(0xFFFF_FFFC),
 					addr_low: addr.to_u8_wrap().bitwise_and(3),
 					width: W32,
 					val: rd_val,
@@ -3236,7 +3103,7 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 			)
 		}
 		STRB => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			Ok(
 				W({
 					core: c,
@@ -3253,7 +3120,7 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 			)
 		}
 		STRH => {
-			rd_val = cpu_getReg(rd, c)?
+			rd_val = cpu_getReg(rd, c)
 			Ok(
 				W({
 					core: c,
@@ -3273,174 +3140,106 @@ thumb_load_store_register_offset_execute = |op, c, t| {
 	}
 }
 
-thumb_load_literal_execute : U16, ARM7TDMI -> Try(Execution_state, [InvalidMode, WTFisThis])
+thumb_load_literal_execute : U16, ARM7TDMI -> Execution_state
 thumb_load_literal_execute = |op, c| {
-	pc_val = pc_inc(cpu_getReg(R15, c)?, 4).bitwise_and(0xFFFFFFFC)
+	pc_val = pc_inc(cpu_getReg(R15, c), 4).bitwise_and(0xFFFFFFFC)
 	immed_8 = Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
-	rd = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())?
+	rd = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())
 	addr = pc_val.plus_wrap(immed_8.times_wrap(4))
-	Ok(
+	R({
+		core: c,
+		addr: addr,
+		addr_low: 0,
+		width: W32,
+		continuation: SetRegAndFinish({
+			rd: rd,
+			rot: Identity,
+			wba: NoWriteBack,
+			isThumb: True,
+		}),
+		access_kind: NonSequential,
+	})
+}
+
+thumb_load_store_sp_relative_execute : U16, ARM7TDMI -> Execution_state
+thumb_load_store_sp_relative_execute = |op, c| {
+	immed_8 = Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
+	rd = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())
+	sp_val = cpu_getReg(R13, c)
+	addr = sp_val.plus_wrap(immed_8.times_wrap(4))
+	if Bits.get_ith_bit_u16_certain(op, 11) {
+		# Loading a word here
 		R({
 			core: c,
-			addr: addr,
-			addr_low: 0,
+			addr: addr.bitwise_and(0xFFFF_FFFC),
+			addr_low: addr.to_u8_wrap().bitwise_and(3),
 			width: W32,
 			continuation: SetRegAndFinish({
 				rd: rd,
-				rot: Identity,
+				rot: RotRight((addr.bitwise_and(0b11).times_wrap(8)).to_u8_wrap()),
 				wba: NoWriteBack,
 				isThumb: True,
 			}),
 			access_kind: NonSequential,
-		}),
-	)
-}
-
-thumb_load_store_sp_relative_execute : U16, ARM7TDMI -> Try(Execution_state, [InvalidMode, WTFisThis])
-thumb_load_store_sp_relative_execute = |op, c| {
-	immed_8 = Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
-	rd = gpr_from_idx(Bits.get_seg_of_u16_certain(op, 8, 3).to_u8_wrap())?
-	sp_val = cpu_getReg(R13, c)?
-	addr = sp_val.plus_wrap(immed_8.times_wrap(4))
-	if Bits.get_ith_bit_u16_certain(op, 11) {
-		# Loading a word here
-		Ok(
-			R({
-				core: c,
-				addr: addr.bitwise_and(0xFFFF_FFFC),
-				addr_low: addr.to_u8_wrap().bitwise_and(3),
-				width: W32,
-				continuation: SetRegAndFinish({
-					rd: rd,
-					rot: RotRight((addr.bitwise_and(0b11).times_wrap(8)).to_u8_wrap()),
-					wba: NoWriteBack,
-					isThumb: True,
-				}),
-				access_kind: NonSequential,
-			}),
-		)
+		})
 	} else {
-		rd_val = cpu_getReg(rd, c)?
-		Ok(
-			W({
-				core: c,
-				addr: addr.bitwise_and(0xFFFF_FFFF - 3),
-				addr_low: addr.to_u8_wrap().bitwise_and(3),
-				width: W32,
-				val: rd_val,
-				continuation: StoreAndFinish({
-					wba: NoWriteBack,
-					isThumb: True,
-				}),
-				access_kind: NonSequential,
+		rd_val = cpu_getReg(rd, c)
+		W({
+			core: c,
+			addr: addr.bitwise_and(0xFFFF_FFFF - 3),
+			addr_low: addr.to_u8_wrap().bitwise_and(3),
+			width: W32,
+			val: rd_val,
+			continuation: StoreAndFinish({
+				wba: NoWriteBack,
+				isThumb: True,
 			}),
-		)
+			access_kind: NonSequential,
+		})
 	}
-}
-
-# WIP!
-softReset : ARM7TDMI -> ARM7TDMI
-softReset = |prev| {
-	..prev,
-	regs: {
-		..prev.regs,
-		r0: 0,
-		r1: 0,
-		r2: 0,
-		r3: 0,
-		r4: 0,
-		r5: 0,
-		r6: 0,
-		r7: 0,
-		r8: 0,
-		r8_fiq: 0,
-		r9: 0,
-		r9_fiq: 0,
-		r10: 0,
-		r10_fiq: 0,
-		r11: 0,
-		r11_fiq: 0,
-		r12: 0,
-		r12_fiq: 0,
-		r14_svc: 0,
-		r14_irq: 0,
-	},
-	cpsr: 0,
-	spsr_svc: 0,
-	spsr_irq: 0,
 }
 
 cpsr_getN : U32 -> Bool
-cpsr_getN = |i| U32.shr_wrap(i, 31) == 1
+cpsr_getN = |i| Bits.get_ith_bit_u32_certain(i, 31)
 
 cpsr_setN : U32, Bool -> U32
-cpsr_setN = |i, b| {
-	if b {
-		U32.bitwise_or(i, 0b10_00000_00000_00000_00000_00000_00000)
-	} else {
-		U32.bitwise_and(i, U32.bitwise_not(0b10_00000_00000_00000_00000_00000_00000))
-	}
-}
+cpsr_setN = |i, b| Bits.set_ith_bit_u32_certain(i, 31, b)
 
 cpsr_getZ : U32 -> Bool
-cpsr_getZ = |i| U32.is_odd(U32.shr_wrap(i, 30))
+cpsr_getZ = |i| Bits.get_ith_bit_u32_certain(i, 30)
 
 cpsr_setZ : U32, Bool -> U32
-cpsr_setZ = |i, b| {
-	if b {
-		U32.bitwise_or(i, 0b1_00000_00000_00000_00000_00000_00000)
-	} else {
-		U32.bitwise_and(i, U32.bitwise_not(0b1_00000_00000_00000_00000_00000_00000))
-	}
-}
+cpsr_setZ = |i, b| Bits.set_ith_bit_u32_certain(i, 30, b)
 
 cpsr_getC : U32 -> Bool
-cpsr_getC = |i| U32.shr_wrap(U32.shl_wrap(i, 2), 31) == 1
+cpsr_getC = |i| Bits.get_ith_bit_u32_certain(i, 29)
 
 cpsr_setC : U32, Bool -> U32
-cpsr_setC = |i, b| {
-	if b {
-		U32.bitwise_or(i, 0b10000_00000_00000_00000_00000_00000)
-	} else {
-		U32.bitwise_and(i, U32.bitwise_not(0b10000_00000_00000_00000_00000_00000))
-	}
-}
+cpsr_setC = |i, b| Bits.set_ith_bit_u32_certain(i, 29, b)
 
 cpsr_getV : U32 -> Bool
-cpsr_getV = |i| U32.shr_wrap(U32.shl_wrap(i, 3), 31) == 1
+cpsr_getV = |i| Bits.get_ith_bit_u32_certain(i, 28)
 
 cpsr_setV : U32, Bool -> U32
-cpsr_setV = |i, b| {
-	if b {
-		U32.bitwise_or(i, 0b1_0000_0000_0000_0000_0000_0000_0000)
-	} else {
-		U32.bitwise_and(i, U32.bitwise_not(0b1_0000_0000_0000_0000_0000_0000_0000))
-	}
-}
+cpsr_setV = |i, b| Bits.set_ith_bit_u32_certain(i, 28, b)
 
 cpsr_getI : U32 -> Bool
-cpsr_getI = |i| U32.shr_wrap(U32.shl_wrap(i, 24), 31) == 1
+cpsr_getI = |i| Bits.get_ith_bit_u32_certain(i, 7)
 
 cpsr_setI : U32, Bool -> U32
-cpsr_setI = |i, b| {
-	if (b) U32.bitwise_or(i, 0b1000_0000) else U32.bitwise_and(i, U32.bitwise_not(0b1000_0000))
-}
+cpsr_setI = |i, b| Bits.set_ith_bit_u32_certain(i, 7, b)
 
 cpsr_getF : U32 -> Bool
-cpsr_getF = |i| U32.shr_wrap(U32.shl_wrap(i, 25), 31) == 1
+cpsr_getF = |i| Bits.get_ith_bit_u32_certain(i, 6)
 
 cpsr_setF : U32, Bool -> U32
-cpsr_setF = |i, b| {
-	if (b) U32.bitwise_or(i, 0b100_0000) else U32.bitwise_and(i, U32.bitwise_not(0b100_0000))
-}
+cpsr_setF = |i, b| Bits.set_ith_bit_u32_certain(i, 6, b)
 
 cpsr_getT : U32 -> Bool
-cpsr_getT = |i| U32.shr_wrap(U32.shl_wrap(i, 26), 31) == 1
+cpsr_getT = |i| Bits.get_ith_bit_u32_certain(i, 5)
 
 cpsr_setT : U32, Bool -> U32
-cpsr_setT = |i, b| {
-	if (b) U32.bitwise_or(i, 0b100000) else U32.bitwise_and(i, U32.bitwise_not(0b100000))
-}
+cpsr_setT = |i, b| Bits.set_ith_bit_u32_certain(i, 5, b)
 
 cpsr_getMode : U32 -> Try(Mode, [InvalidMode])
 cpsr_getMode = |j| {
@@ -3580,16 +3379,28 @@ regs_set = |r, m, regs, i| {
 	}
 }
 
-cpu_getReg : GPR, ARM7TDMI -> Try(U32, [InvalidMode])
+cpu_getReg : GPR, ARM7TDMI -> U32
 cpu_getReg = |r, cpu| {
-	m = cpsr_getMode(cpu.cpsr)?
-	Ok(regs_get(r, m, cpu.regs))
+	mode = match r {
+		R8 | R9 | R10 | R11 | R12 | R13 | R14 => match cpsr_getMode(cpu.cpsr) {
+			Ok(m) => m
+			Err(_) => return 0
+		}
+		_ => Sys # Ignore mode for R0-R7 & R15
+	}
+	regs_get(r, mode, cpu.regs)
 }
 
-cpu_setReg : GPR, ARM7TDMI, U32 -> Try(ARM7TDMI, [InvalidMode])
+cpu_setReg : GPR, ARM7TDMI, U32 -> ARM7TDMI
 cpu_setReg = |r, core, i| {
-	m = cpsr_getMode(core.cpsr)?
-	Ok({ ..core, regs: regs_set(r, m, core.regs, i) })
+	mode = match r {
+		R8 | R9 | R10 | R11 | R12 | R13 | R14 => match cpsr_getMode(core.cpsr) {
+			Ok(m) => m
+			Err(_) => return core
+		}
+		_ => Sys
+	}
+	{ ..core, regs: regs_set(r, mode, core.regs, i) }
 }
 
 arm_opcode_parse_cond : U32 -> Conds
@@ -3652,10 +3463,10 @@ cpsr_setNZCV = |old_cpsr, alu_op_res| {
 	)
 }
 
-multiply_cycles : U32, ARM7TDMI, Bool -> Try(U64, [InvalidMode, WTFisThis])
+multiply_cycles : U32, ARM7TDMI, Bool -> U64
 multiply_cycles = |op, c, isLong| {
-	rs = arm_data_processing_get_rs(op)?
-	rs_val = if (rs == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rs, c)?
+	rs = arm_data_processing_get_rs(op)
+	rs_val = if (rs == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rs, c)
 	accumulate = Bits.get_ith_bit_u32_certain(op, 21)
 	# Signed negative in 2-comp?
 	allow_ones = if (isLong) Bits.get_ith_bit_u32_certain(op, 22) else True
@@ -3672,5 +3483,5 @@ multiply_cycles = |op, c, isLong| {
 
 		_ => 4
 	}
-	Ok(k + (if (isLong) 1 else 0) + (if (accumulate) 1 else 0))
+	k + (if (isLong) 1 else 0) + (if (accumulate) 1 else 0)
 }

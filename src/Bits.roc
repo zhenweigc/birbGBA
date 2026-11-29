@@ -1,9 +1,9 @@
 Bits :: {}.{
 	get_ith_bit_u16_certain : U16, U8 -> Bool
-	get_ith_bit_u16_certain = |i, j| U16.shr_wrap(U16.shl_wrap(i, 16 - j - 1), 15) == 1
+	get_ith_bit_u16_certain = |i, j| i.shr_wrap(j).bitwise_and(1) != 0
 
 	get_ith_bit_u32_certain : U32, U8 -> Bool
-	get_ith_bit_u32_certain = |i, j| U32.shr_wrap(U32.shl_wrap(i, 32 - j - 1), 31) == 1
+	get_ith_bit_u32_certain = |i, j| i.shr_wrap(j).bitwise_and(1) != 0
 
 	get_seg_of_u8_certain : U8, U8, U8 -> U8
 	get_seg_of_u8_certain = |i, lsb, len| {
@@ -21,6 +21,18 @@ Bits :: {}.{
 	get_seg_of_u32_certain = |i, lsb, len| {
 		tmp = 32 - len
 		U32.shr_wrap(U32.shl_wrap(U32.shr_wrap(i, lsb), tmp), tmp)
+	}
+
+	set_ith_bit_u16_certain : U16, U8, Bool -> U16
+	set_ith_bit_u16_certain = |i, idx, enable| {
+		mask = (1.U16).shl_wrap(idx)
+		if (enable) i.bitwise_or(mask) else i.bitwise_and(mask.bitwise_not())
+	}
+
+	set_ith_bit_u32_certain : U32, U8, Bool -> U32
+	set_ith_bit_u32_certain = |i, idx, enable| {
+		mask = (1.U32).shl_wrap(idx)
+		if (enable) i.bitwise_or(mask) else i.bitwise_and(mask.bitwise_not())
 	}
 
 	bits_match_16 : U16, U16, U16 -> Bool
