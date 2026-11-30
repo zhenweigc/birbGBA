@@ -364,7 +364,9 @@ TimerRegs :: {
 			later_event(r2.last_at, r3.last_at),
 		)
 		last_at = match last {
-			At(t) if first_at < t => t
+			# t == first_at -> processed ticks at just one timestamp
+			# still advances time as first_at >= synced_at
+			At(t) if first_at <= t => t
 			_ => return NoBatch
 		}
 		Batched({

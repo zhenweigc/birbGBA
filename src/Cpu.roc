@@ -649,7 +649,8 @@ Cpu := {
 	fetch_opcode = |mv, rs, addr, width, req_kind, event_at| {
 		if (rs.now >= event_at) return Ok(NeedsSlow)
 
-		plan = if addr >= 0x8000000 and addr < 0xE000000 {
+		is_gamepak_rom = addr >= 0x8000000 and addr < 0xE000000
+		plan = if is_gamepak_rom {
 			match width {
 				W16 => plan_fetch16_fields(rs.gamepak_prefetch, mv.wait_cnt, addr, req_kind)
 				W32 => plan_fetch32_fields(rs.gamepak_prefetch, mv.wait_cnt, addr, req_kind)
@@ -671,7 +672,8 @@ Cpu := {
 				bios_latch: BusSignals.get_bios_latch(rs.signal),
 				bios_readable: addr < 0x4000,
 			}
-			source = BusSignals.rom_source(rs.signal, True, req_kind)
+			source =
+				if (is_gamepak_rom) BusSignals.rom_source(rs.signal, True, req_kind) else UseRequest
 			(value, signal) = match width {
 				W16 => {
 					match Bus.read_view16(mv, addr, source, cxt)? {

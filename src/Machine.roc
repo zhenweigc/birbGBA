@@ -1186,7 +1186,8 @@ advance_to_with = |m, target, finish_func| {
 	| {
 		if given_at > given_m.now and given_at < lcd_or_serial_or_nxt_timer_irq_at {
 			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at - 1)
-			if given_at < limit {
+			# tick == limit is still in range, it is still withi target & before any timer IRQ/LCD/Serial
+			if given_at <= limit {
 				match TimerRegs.try_batch_ticks_to_known_next(given_m.bus.io_regs.timers, limit, given_at) {
 					NoBatch => {}
 					Batched(x) => {
