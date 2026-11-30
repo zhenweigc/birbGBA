@@ -814,10 +814,16 @@ timed_read = |m, width, addr, req_kind, purpose| {
 		m.now + plan.cycles,
 		|advanced| {
 			latch = BusSignals.get_bios_latch(advanced.bus.signal)
+			cxt : BusTypes.ReadContext
 			cxt = {
-				open_bus: match purpose {
-					Dma(_) => Value(DmaRegs.get_open_bus_latch(advanced.bus.io_regs.dmas))
-					_ => None # Normal CpuData read never pass through this func
+				open_bus: match (purpose, BusSignals.get_access_kind(advanced.bus.signal)) {
+					(Dma(_), Dma(_, _, _)) => # Use the shared DMA latch only if the previous bus access was also DMA
+						Value(DmaRegs.get_open_bus_latch(advanced.bus.io_regs.dmas))
+					(Dma(_), _) => {
+						hot = advanced.cpu.hot
+						Cpu.pipeline_open_bus(ARM7TDMI.getPC(hot.core), hot.core.is_thumb(), hot.pipeline)
+					}
+					_ => None # Only instruction fetches reach this branch
 				},
 				bios_latch: latch,
 				bios_readable: purpose == Fetch and addr < 0x4000,

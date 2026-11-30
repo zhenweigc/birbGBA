@@ -25,6 +25,9 @@ BusSignals :: {
 	get_bios_latch : BusSignals -> [None, BIOS(U32)]
 	get_bios_latch = |bus| bus.bios_latch
 
+	get_access_kind : BusSignals -> AccessKind
+	get_access_kind = |signal| signal.access_kind
+
 	apply_latch_update : BusSignals, LatchUpdate -> BusSignals
 	apply_latch_update = |old, update| match update {
 		Unchanged => old

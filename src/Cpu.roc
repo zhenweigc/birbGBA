@@ -748,6 +748,15 @@ Cpu := {
 			),
 		)
 	}
+
+	pipeline_open_bus : U32, Bool, CpuTypes.Pipeline -> [None, Value(U32)]
+	pipeline_open_bus = |pc, isThumb, pipeline| {
+		if isThumb {
+			thumb_open_bus_candidate(pc, pipeline)
+		} else {
+			arm_open_bus_candidate(pipeline)
+		}
+	}
 }
 
 init_hot : () -> CpuTypes.HotState
