@@ -21,15 +21,19 @@ Cpu := {
 
 	data_read_context : ARM7TDMI, CpuTypes.Pipeline, BusSignals -> BusTypes.ReadContext
 	data_read_context = |core, pipe, signal| {
+		thumb = ARM7TDMI.is_thumb(core)
 		{
-			open_bus: if ARM7TDMI.is_thumb(core) {
+			open_bus: if thumb {
 				thumb_open_bus_candidate(ARM7TDMI.getPC(core), pipe)
-			}
-			else {
+			} else {
 				arm_open_bus_candidate(pipe)
 			},
 			bios_latch: BusSignals.get_bios_latch(signal),
-			bios_readable: ARM7TDMI.getPC(core) < 0x4000,
+			# Ok so the current model of PC is pting at the opcode being executed
+			# Say executing instr at 0x10, the PC of birbGBA will be at 0x10
+			# An ARM instruction at 0x10 prefetches 0x10 + 4 + 4 = 0x18
+			# Extra +2/+4 comes from pc prefetch pting at nxt nxt nxt when the opcode is being executed
+			bios_readable: ARM7TDMI.getPC(core).plus_wrap(if (thumb) 6 else 12) < 0x4000,
 		}
 	}
 

@@ -429,7 +429,8 @@ walk_memory_execution_state = |before_dma, state| {
 			)
 		}
 		W(request) => {
-			cur_addr = ARM7TDMI.getPC(m.cpu.hot.core)
+			cur_addr =
+				ARM7TDMI.getPC(request.core).plus_wrap(if (ARM7TDMI.is_thumb(request.core)) 6 else 12)
 			req_bios = Bus.requires_bios(request.width, request.addr)
 			cycles = Bus.base_access_cycles(m.bus, request.width, request.addr, request.access_kind)
 			plan = Cpu.plan_cpu_data_access_fields(

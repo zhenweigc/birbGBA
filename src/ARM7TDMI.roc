@@ -253,9 +253,32 @@ ARM7TDMI := {
 	post_memory_op_arm_thumb_dispatcher = |c, wba, pcs, isThumb, remaining_cycles| {
 		outcome = match wba {
 			NoWriteBack => { core: c, pc_status: pcs, remaining_cycles }
-			WriteBack(x) => { core: cpu_setReg(x.rn, c, x.val), pc_status: pcs, remaining_cycles: remaining_cycles }
+			WriteBack(x) => { core: cpu_setReg(x.rn, c, x.val), pc_status: pcs, remaining_cycles }
 		}
 		if (isThumb) thumb_instructions_settle(outcome) else arm_instructions_settle(outcome)
+	}
+
+	take_arm_block_writeback : ARM7TDMI, WriteBackAction, Bool, Bool -> (ARM7TDMI, WriteBackAction)
+	take_arm_block_writeback = |c, wba, isThumb, user_bank| {
+		if (isThumb) return (c, wba)
+
+		match wba {
+			NoWriteBack => (c, NoWriteBack)
+			WriteBack(wb) => { # Intercept WB here
+				core = if wb.rn == R15 {
+					# If this STM stores PC on a later beat, resume_write will read pc + 12
+					# On sequential finish, arm_instructions_finalize adds 4, then take_opcode fetches at (pc + 4) + 8
+					# Either way we want wb.val, so subtract 12 here
+					# If not, the finalizable & take op will bump PC again, so we move extra 12 here.
+					cpu_setReg(R15, c, wb.val.minus_wrap(12))
+				} else if user_bank {
+					{ ..c, regs: regs_set(wb.rn, User, c.regs, wb.val) }
+				} else {
+					cpu_setReg(wb.rn, c, wb.val)
+				} # No WB from now on. This makes the include_rn(op) can be handled naturally
+				(core, NoWriteBack) # => WB val to rn got overwritten by mem val to rn
+			}
+		}
 	}
 
 	resume_read : ARM7TDMI, U32, ReadContinuation -> Try(Execution_state, [UNPREDICTABLE, WTFisThis])
@@ -283,6 +306,8 @@ ARM7TDMI := {
 				)
 			}
 			LoadMultiple(x) => {
+				(core, pending_wba) =
+					take_arm_block_writeback(c, x.wba, x.isThumb, x.kind == UserBank)
 				pop_reg = U32.count_trailing_zero_bits(x.mask)
 				new_mask = nuker(x.mask)
 				gpr = gpr_from_idx(pop_reg)?
@@ -292,11 +317,11 @@ ARM7TDMI := {
 							Ok(
 								post_memory_op_arm_thumb_dispatcher(
 									if x.isThumb {
-										cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFE))
+										cpu_setReg(gpr, core, raw_val.bitwise_and(0xFFFFFFFE))
 									} else {
-										cpu_setReg(gpr, c, raw_val.bitwise_and(0xFFFFFFFC))
+										cpu_setReg(gpr, core, raw_val.bitwise_and(0xFFFFFFFC))
 									},
-									x.wba,
+									pending_wba,
 									PCWritten,
 									x.isThumb,
 									x.remaining_cycles,
@@ -308,11 +333,7 @@ ARM7TDMI := {
 							if !cpsr_getT(saved.spsr) and Bits.get_ith_bit_u32_certain(raw_val, 1) {
 								Err(UNPREDICTABLE)
 							} else {
-								cpu_wb = match x.wba {
-									NoWriteBack => c
-									WriteBack(wb) => cpu_setReg(wb.rn, c, wb.val)
-								}
-								restore_cpsr = { ..cpu_wb, cpsr: saved.spsr }
+								restore_cpsr = { ..core, cpsr: saved.spsr }
 								Ok(
 									post_memory_op_arm_thumb_dispatcher(
 										cpu_setReg(
@@ -335,27 +356,17 @@ ARM7TDMI := {
 					}
 				} else {
 					new_cpu = if x.kind == UserBank {
-						{ ..c, regs: regs_set(gpr, User, c.regs, raw_val) }
+						{ ..core, regs: regs_set(gpr, User, core.regs, raw_val) }
 					} else {
-						cpu_setReg(gpr, c, raw_val)
+						cpu_setReg(gpr, core, raw_val)
 					}
 					if new_mask == 0 {
 						# Note that bank RW conflicts due to the UB is NOT implemented yet
 						# NBA really figured out everything huh.
-						loads_user_bank = x.kind == UserBank
 						Ok(
 							post_memory_op_arm_thumb_dispatcher(
-								if loads_user_bank {
-									match x.wba {
-										NoWriteBack => new_cpu
-										WriteBack(wb) => {
-											..new_cpu,
-											regs: regs_set(wb.rn, User, new_cpu.regs, wb.val),
-										}
-									}
-								}
-								else new_cpu,
-								if (loads_user_bank) NoWriteBack else x.wba,
+								new_cpu,
+								pending_wba,
 								PCSequential,
 								x.isThumb,
 								x.remaining_cycles,
@@ -372,6 +383,7 @@ ARM7TDMI := {
 									..x,
 									mask: new_mask,
 									next_addr: x.next_addr.plus_wrap(4),
+									wba: pending_wba,
 								}),
 								access_kind: Sequential,
 							}),
@@ -406,36 +418,39 @@ ARM7TDMI := {
 			StoreAndFinish(x) =>
 				Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0))
 			WriteMultiple(x) => {
+				(core, pending_wba) =
+					take_arm_block_writeback(c, x.wba, x.isThumb, x.kind == UserBank)
 				new_mask = nuker(x.mask)
 				if new_mask == 0 {
-					Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0))
+					Ok(post_memory_op_arm_thumb_dispatcher(core, pending_wba, PCSequential, x.isThumb, 0))
 				} else {
 					val = {
 						next_gpr = gpr_from_idx(new_mask.count_trailing_zero_bits())?
 						if next_gpr == R15 {
-							pc_inc(c.regs.r15, 12)
+							pc_inc(core.regs.r15, 12)
 						} else if x.kind == CurrentBank {
 							# if rn is selected and not the first reg
 							# write the wba.val into that mem block rather than initial value of rn
-							match x.wba {
+							match pending_wba {
 								WriteBack(wb) if next_gpr == wb.rn => wb.val
-								_ => cpu_getReg(next_gpr, c)
+								_ => cpu_getReg(next_gpr, core)
 							}
 						} else {
-							regs_get(next_gpr, User, c.regs)
+							regs_get(next_gpr, User, core.regs)
 						}
 					}
 					Ok(
 						W({
-							core: c,
+							core,
 							addr: x.next_addr.bitwise_and(0xFFFFFFFC),
 							addr_low: x.next_addr.to_u8_wrap().bitwise_and(3),
 							width: W32,
-							val: val,
+							val,
 							continuation: WriteMultiple({
 								..x,
 								mask: new_mask,
 								next_addr: x.next_addr.plus_wrap(4),
+								wba: pending_wba,
 							}),
 							access_kind: Sequential,
 						}),
@@ -1963,14 +1978,9 @@ arm_halfword_data_transfer_execute = |op, c| {
 arm_block_data_transfer_decode : U32 -> ArmBlockDataTransferOpCode
 arm_block_data_transfer_decode = |op| if (Bits.get_ith_bit_u32_certain(op, 20)) LDM else STM
 
-arm_block_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE, NoSPSR, InvalidMode])
+arm_block_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [NoSPSR, InvalidMode])
 arm_block_data_transfer_execute = |op, c| {
-	rn_included = |x| {
-		Bits.get_ith_bit_u32_certain(x, Bits.get_seg_of_u32_certain(x, 16, 4).to_u8_wrap())
-	}
-	sharp_reg = |x| {
-		U32.count_one_bits(Bits.get_seg_of_u32_certain(x, 0, 16))
-	}
+	sharp_reg = |x| U32.count_one_bits(Bits.get_seg_of_u32_certain(x, 0, 16))
 	no_reg_selected = Bits.bits_match_32(op, 0b1_11111_11111_11111, 0)
 	mask = if no_reg_selected {
 		0b1000_0000_0000_0000 # Empty reg selection => R15 selected. Hardware said so.
@@ -1978,113 +1988,103 @@ arm_block_data_transfer_execute = |op, c| {
 		Bits.get_seg_of_u32_certain(op, 0, 16)
 	}
 	rn = get_gpr_16_19(op)
-	if rn == R15 {
-		Err(UNPREDICTABLE)
+	s_bit = Bits.get_ith_bit_u32_certain(op, 22)
+	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
+	u_bit = Bits.get_ith_bit_u32_certain(op, 23)
+	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
+	mode = cpsr_getMode(c.cpsr)?
+	# PC rn should be fetching next instr, thus +8
+	base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+	aligned_base = (base // 4) * 4
+	span = if no_reg_selected {
+		0x40.U32 # Yes, rather than 4, its 64. No idea why but hardware just behaves like this.
 	} else {
-		s_bit = Bits.get_ith_bit_u32_certain(op, 22)
-		p_bit = Bits.get_ith_bit_u32_certain(op, 24)
-		u_bit = Bits.get_ith_bit_u32_certain(op, 23)
-		w_bit = Bits.get_ith_bit_u32_certain(op, 21)
-		mode = cpsr_getMode(c.cpsr)?
-		base = cpu_getReg(rn, c)
-		aligned_base = (base // 4) * 4
-		span = if no_reg_selected {
-			0x40.U32 # Yes, rather than 4, its 64. No idea why but hardware just behaves like this.
-		} else {
-			U8.to_u32(sharp_reg(op)) * 4
+		U8.to_u32(sharp_reg(op)) * 4
+	}
+	duo = if !p_bit and u_bit {
+		# IA
+		{
+			start_addr: aligned_base,
+			wb_addr: base.plus_wrap(span),
 		}
-		duo = if !p_bit and u_bit {
-			# IA
-			{
-				start_addr: aligned_base,
-				wb_addr: base.plus_wrap(span),
-			}
-		} else if p_bit and u_bit {
-			# IB
-			{
-				start_addr: aligned_base.plus_wrap(4),
-				wb_addr: base.plus_wrap(span),
-			}
-		} else if !p_bit and !u_bit {
-			# DA
-			{
-				start_addr: aligned_base.minus_wrap(span).plus_wrap(4),
-				wb_addr: base.minus_wrap(span),
-			}
-		} else {
-			# DB
-			{
-				start_addr: aligned_base.minus_wrap(span),
-				wb_addr: base.minus_wrap(span),
-			}
+	} else if p_bit and u_bit {
+		# IB
+		{
+			start_addr: aligned_base.plus_wrap(4),
+			wb_addr: base.plus_wrap(span),
 		}
-		wba = if (w_bit) WriteBack({ rn: rn, val: duo.wb_addr }) else NoWriteBack
-		# duo.start_addr is word-aligned; SRAM needs the original low bits on every transfer
-		raw_start = duo.start_addr.bitwise_or(base.bitwise_and(3))
-		match arm_block_data_transfer_decode(op) {
-			LDM => {
-				if s_bit and (mode == User or mode == Sys) {
-					Err(UNPREDICTABLE)
-				} else {
-					Ok(
-						R({
-							core: c,
-							addr: duo.start_addr,
-							addr_low: base.to_u8_wrap().bitwise_and(3),
-							width: W32,
-							continuation: LoadMultiple({
-								mask: mask,
-								next_addr: raw_start.plus_wrap(4),
-								wba: if rn_included(op) {
-									NoWriteBack # Again, rather than panic, this will just cancel a write back to rn
-								} else {
-									wba
-								},
-								kind: if !s_bit {
-									CurrentBank
-								} else if Bits.get_ith_bit_u32_certain(mask, 15) {
-									ModeChanges({ spsr: cpu_getSPSR(c)? })
-								} else {
-									UserBank
-								},
-								isThumb: False,
-								remaining_cycles: 1,
-							}),
-							access_kind: NonSequential,
-						}),
-					)
-				}
-			}
-			STM => {
-				first_reg = gpr_from_low4(U32.count_trailing_zero_bits(mask))
-				if s_bit and ((mode == User or mode == Sys) or w_bit) {
-					Err(UNPREDICTABLE)
-				} else {
-					Ok(
-						W({
-							core: c,
-							addr: duo.start_addr,
-							addr_low: base.to_u8_wrap().bitwise_and(3),
-							width: W32,
-							val: if first_reg == R15 {
-								pc_inc(c.regs.r15, 12)
-							} else if !s_bit {
-								cpu_getReg(first_reg, c)
+	} else if !p_bit and !u_bit {
+		# DA
+		{
+			start_addr: aligned_base.minus_wrap(span).plus_wrap(4),
+			wb_addr: base.minus_wrap(span),
+		}
+	} else {
+		# DB
+		{
+			start_addr: aligned_base.minus_wrap(span),
+			wb_addr: base.minus_wrap(span),
+		}
+	}
+	wba = if (w_bit) WriteBack({ rn: rn, val: duo.wb_addr }) else NoWriteBack
+	# duo.start_addr is word-aligned; SRAM needs the original low bits on every transfer
+	raw_start = duo.start_addr.bitwise_or(base.bitwise_and(3))
+	match arm_block_data_transfer_decode(op) {
+		LDM => {
+			Ok(
+				R({
+					core: c,
+					addr: duo.start_addr,
+					addr_low: base.to_u8_wrap().bitwise_and(3),
+					width: W32,
+					continuation: LoadMultiple({
+						mask: mask,
+						next_addr: raw_start.plus_wrap(4),
+						wba, # if rn_include(op) -> it will be overwritten by loaded val from mem anyway
+						kind: if !s_bit {
+							CurrentBank
+						} else if Bits.get_ith_bit_u32_certain(mask, 15) {
+							saved = if mode == User or mode == Sys {
+								c.cpsr # No SPSR in this mode, gives CPSR instead
 							} else {
-								regs_get(first_reg, User, c.regs)
-							},
-							continuation: WriteMultiple({
-								mask: mask,
-								next_addr: raw_start.plus_wrap(4),
-								wba: wba,
-								kind: if (!s_bit) CurrentBank else UserBank,
-								isThumb: False,
-							}),
-							access_kind: NonSequential,
-						}),
-					)
-				}
-			}
+								cpu_getSPSR(c)?
+							}
+							ModeChanges({ spsr: saved })
+						} else {
+							UserBank
+						},
+						isThumb: False,
+						remaining_cycles: 1,
+					}),
+					access_kind: NonSequential,
+				}),
+			)
+		}
+		STM => {
+			first_reg = gpr_from_low4(U32.count_trailing_zero_bits(mask))
+			Ok(
+				W({
+					core: c,
+					addr: duo.start_addr,
+					addr_low: base.to_u8_wrap().bitwise_and(3),
+					width: W32,
+					val: if first_reg == R15 {
+						pc_inc(c.regs.r15, 12)
+					} else if !s_bit {
+						cpu_getReg(first_reg, c)
+					} else {
+						regs_get(first_reg, User, c.regs)
+					},
+					continuation: WriteMultiple({
+						mask: mask,
+						next_addr: raw_start.plus_wrap(4),
+						wba: wba,
+						kind: if (!s_bit) CurrentBank else UserBank,
+						isThumb: False,
+					}),
+					access_kind: NonSequential,
+				}),
+			)
 		}
 	}
 }
@@ -2201,9 +2201,7 @@ thumb_instructions_execute = |op, c| {
 
 thumb_push_pop_execute : U16, ARM7TDMI -> Execution_state
 thumb_push_pop_execute = |op, c| {
-	sharp_reg = |x| {
-		U16.count_one_bits(Bits.get_seg_of_u16_certain(x, 0, 9))
-	}
+	sharp_reg = |x| U16.count_one_bits(Bits.get_seg_of_u16_certain(x, 0, 9))
 	no_reg_selected = Bits.bits_match_16(op, 0b1_1111_1111, 0)
 	sp = cpu_getReg(R13, c)
 	base = sp
