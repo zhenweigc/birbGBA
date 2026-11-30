@@ -259,15 +259,17 @@ TimerRegs :: {
 
 	halt_batch_span : TimerRegs, U64, U32 -> [NoBatch, Batch({ last_at : U64, actions : U32 })]
 	halt_batch_span = |rgs, limit, budget| {
-		fully_disabled : TimerReg -> Bool
-		fully_disabled = |reg| {
-			!Bits.get_ith_bit_u16_certain(reg.control, 7)
-				and reg.next_tick_at == None and reg.pending_reload == None
+		has_no_scheduled_event : TimerReg -> Bool
+		has_no_scheduled_event = |reg| {
+			# Enableness check removed.
+			# Keep next_tick_at to avoid indep timer case(no batch support for indep timer1/2/3 yet)
+			# A normal TM0 tick doesn't tick TM1 til TM0 overflows. So before that just batch it
+			reg.next_tick_at == None and reg.pending_reload == None
 				and reg.pending_control == None and reg.startup_reload_at == None
 		}
 		if (budget < 2) return NoBatch
-		if fully_disabled(rgs.timer1)
-			and fully_disabled(rgs.timer2) and fully_disabled(rgs.timer3) {
+		if has_no_scheduled_event(rgs.timer1)
+			and has_no_scheduled_event(rgs.timer2) and has_no_scheduled_event(rgs.timer3) {
 			timer0 = rgs.timer0
 			if timer0.pending_reload == None and timer0.pending_control == None and timer0.startup_reload_at == None {
 				match clock_period(timer0, Timer0) {
