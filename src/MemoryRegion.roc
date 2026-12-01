@@ -36,21 +36,13 @@ MemoryRegion := [
 		} else if 0x5000000 <= addr and addr <= 0x5FFFFFF {
 			dac(PaletteRAM, (addr - 0x5000000).mod_by(0x400))
 		} else if 0x6000000 <= addr and addr <= 0x6FFFFFF {
-			# Bytes 0x6010000 - 0x6017FFF is mirrored from 0x6018000 - 0x601FFFF.
+			# Bytes 0x6018000 - 0x601FFFF is mapped to 0x6010000 - 0x6017FFF.
 			# The entire region from 0x6000000 - 0x6020000 is in turn mirrored every
 			# 0x20000 bytes from 0x6000000 - 0x6FFFFFF.
 			# TLDR: [A B C C], 0x20000 long
-			vram_decoder : U32 -> U32
-			vram_decoder = |i| {
-				if i >= 0x6020000 {
-					vram_decoder((i - 0x6020000).mod_by(0x20000) + 0x6000000)
-				} else if i >= 0x6018000 {
-					vram_decoder((i - 0x6018000).mod_by(0x8000) + 0x6010000)
-				} else {
-					i - 0x6000000
-				}
-			}
-			dac(VRAM, vram_decoder(addr))
+			window_offset = addr.mod_by(0x20000)
+			relative_addr = if (window_offset >= 0x18000) window_offset - 0x8000 else window_offset
+			dac(VRAM, relative_addr)
 		} else if 0x7000000 <= addr and addr <= 0x7FFFFFF {
 			dac(OAM, (addr - 0x7000000).mod_by(0x400))
 		} else if 0x8000000 <= addr and addr <= 0x9FFFFFF {
