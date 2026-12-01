@@ -762,7 +762,8 @@ next_cpu_block_event_at = |m| {
 		}
 	}
 	next_serial_time = SerialRegs.get_completion_at(m.bus.io_regs.serials)
-	timer_boundary = TimerRegs.next_batch_boundary_at(m.bus.io_regs.timers)
+	io_rgs = m.bus.io_regs
+	timer_boundary = TimerRegs.next_batch_boundary_at(io_rgs.timers, batchable_timer_overflow_mask(io_rgs))
 	earliest =
 		next_serial_time |> earlier_event(timer_boundary) |> earlier_event(next_dma_time)
 	lcd_or_cpu_irq_at = m.next_lcd_at.min(SystemRegs.next_cpu_irq_edge_at(m.bus.io_regs.system))
@@ -779,6 +780,17 @@ earlier_event = |t1, t2| {
 		(None, At(t)) | (At(t), None) => At(t)
 		(At(x), At(y)) => At(x.min(y))
 	}
+}
+
+batchable_timer_overflow_mask : IoRegs -> U8
+batchable_timer_overflow_mask = |rgs| {
+	overflow_candidates = TimerRegs.repeated_overflow_candidates(rgs.timers)
+	if (overflow_candidates.candidates == 0) return 0
+	delivered = SystemRegs.delivered_timer_irq_mask(rgs.system)
+	remaining = overflow_candidates.requests_irq.bitwise_and(delivered.bitwise_not()).bitwise_not()
+		|> overflow_candidates.candidates.bitwise_and()
+	if (remaining.bitwise_and(0b0011) == 0) return remaining # No T0/T1 candidates remain
+	SoundRegs.fifo_timer_mask(rgs.sound).bitwise_not() |> remaining.bitwise_and() # Remove T0/T1 from batchable
 }
 
 timed_read : Machine, BusTypes.HalfOrWord, U32, BusTypes.ReqKind, BusTypes.ReadPurpose -> Try((Machine, U32), _)
@@ -1187,8 +1199,9 @@ advance_to_with = |m, target, finish_func| {
 		if given_at > given_m.now and given_at < lcd_or_serial_or_nxt_timer_irq_at {
 			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at - 1)
 			# tick == limit is still in range, it is still withi target & before any timer IRQ/LCD/Serial
+			mask = batchable_timer_overflow_mask(given_m.bus.io_regs)
 			if given_at <= limit {
-				match TimerRegs.try_batch_ticks_to_known_next(given_m.bus.io_regs.timers, limit, given_at) {
+				match TimerRegs.try_batch_ticks_to_known_next(given_m.bus.io_regs.timers, limit, given_at, mask) {
 					NoBatch => {}
 					Batched(x) => {
 						io_rgs = {

@@ -80,12 +80,12 @@ SoundState :: {
 	master_enabled : SoundState -> Bool
 	master_enabled = |state| Bits.get_ith_bit_u16_certain(state.sound_cntx, 7)
 
-	fifo_timer_hit : SoundState, U8 -> Bool
-	fifo_timer_hit = |state, overflow_mask| {
+	fifo_timer_mask : SoundState -> U8
+	fifo_timer_mask = |state| { # 0b1 -> Timer0 selected; 0b10 -> Timer1; 0b11 -> Both
+		if (!master_enabled(state)) return 0
 		timer_a = Bits.get_seg_of_u16_certain(state.sound_cnth, 10, 1).to_u8_wrap()
 		timer_b = Bits.get_seg_of_u16_certain(state.sound_cnth, 14, 1).to_u8_wrap()
-		(Bits.get_ith_bit_u16_certain(overflow_mask.to_u16(), timer_a)
-			or Bits.get_ith_bit_u16_certain(overflow_mask.to_u16(), timer_b))
+		(1.U8).shl_wrap(timer_a).bitwise_or((1.U8).shl_wrap(timer_b))
 	}
 
 	# The two bool is to tell if either fifo needs new vals to be inserted

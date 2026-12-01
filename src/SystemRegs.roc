@@ -232,4 +232,9 @@ SystemRegs :: {
 			},
 		}
 	}
+
+	delivered_timer_irq_mask : SystemRegs -> U8
+	delivered_timer_irq_mask = |rgs| { # shr by 3 is to move IF 3-6 to be a U8 representation of T0..3 in IRQ
+		rgs.pending_interrupts.bitwise_and(rgs.cpu_pending).shr_wrap(3).to_u8_wrap().bitwise_and(0b1111)
+	}
 }

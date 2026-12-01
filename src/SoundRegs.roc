@@ -62,12 +62,17 @@ SoundRegs :: {
 		if (overflow_mask.bitwise_and(3) == 0) return Ok((rgs, { fifo_a: False, fifo_b: False }))
 
 		state = Box.unbox(rgs.state)
-		if (!SoundState.master_enabled(state)) return Ok((rgs, { fifo_a: False, fifo_b: False }))
-		if (!SoundState.fifo_timer_hit(state, overflow_mask)) return Ok((rgs, { fifo_a: False, fifo_b: False }))
+		if SoundState.fifo_timer_mask(state).bitwise_and(overflow_mask) == 0 {
+			return Ok((rgs, { fifo_a: False, fifo_b: False }))
+		}
 
-		(new_state, requests) = SoundState.on_timer_overflow(state, overflow_mask)?
+		(new_state, requests) =
+			SoundState.on_timer_overflow(state, overflow_mask)?
 		Ok(({ state: Box.box(new_state) }, requests))
 	}
+
+	fifo_timer_mask : SoundRegs -> U8
+	fifo_timer_mask = |rgs| SoundState.fifo_timer_mask(Box.unbox(rgs.state))
 }
 
 read8 : SoundRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32), OutOfBounds])

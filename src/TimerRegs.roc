@@ -17,6 +17,9 @@ TimerReg : {
 	next_tick_at : [None, At(U64)], # Next ordinary clock tick; cascade mode has no independent tick appointment.
 }
 
+# As usual, bit 0-3 for Timer 0-3; requests_irq should be a subset of candidates with IRQ enabled
+OverflowCandidates : { candidates : U8, requests_irq : U8 }
+
 TimerRegs :: {
 	timer0 : TimerReg,
 	timer1 : TimerReg,
@@ -301,48 +304,56 @@ TimerRegs :: {
 	}
 
 	# Try to fast forward timer reg ticks together for better perf
-	# The entire point of this function is, fast forward if all enabled timer regs
-	# has no overflow, pending write, or startup event.
-	try_batch_ticks_to_known_next : TimerRegs, U64, U64 -> [NoBatch, Batched({ timers : TimerRegs, last_at : U64 })]
-	try_batch_ticks_to_known_next = |rgs, limit, first_at| {
-		batch_one : TimerReg, TimerSelection, U64 -> { counter : U16, next_tick_at : [None, At(U64)], last_at : [None, At(U64)] }
-		batch_one = |reg, selection, batch_limit| {
-			match reg.next_tick_at {
-				None => { counter: reg.counter, next_tick_at: reg.next_tick_at, last_at: None }
-				At(t) if t > batch_limit => { counter: reg.counter, next_tick_at: reg.next_tick_at, last_at: None }
-				At(t) => {
-					match clock_period(reg, selection) {
-						NoClock => { counter: reg.counter, next_tick_at: reg.next_tick_at, last_at: None }
-						Period(p) => {
-							num_of_timer_tick_until_batch_limit = 1 + (batch_limit - t) // p
-							# batch_limit is before overflow, so counter + tick count fits in U16.
-							new_counter = reg.counter + num_of_timer_tick_until_batch_limit.to_u16_wrap()
-							next_tick_time = t + num_of_timer_tick_until_batch_limit * p
-							new_tick_at = At(next_tick_time)
-							last_at = At(next_tick_time - p)
-							{ counter: new_counter, next_tick_at: new_tick_at, last_at: last_at }
-						}
-					}
+	# Batch timer ticks up to given limit.
+	# Given mask selects timers that reload 0xFFFF every CPU cycle
+	# repeated overflows have no further effect on turned off IRQ/between one delivered IRQ and the nxt reset
+	# Stop before any unmasked overflow(cacading timers, etc), pending write, or startup event
+	try_batch_ticks_to_known_next : TimerRegs, U64, U64, U8 -> [NoBatch, Batched({ timers : TimerRegs, last_at : U64 })]
+	try_batch_ticks_to_known_next = |rgs, limit, first_at, mask| {
+		batch_one : TimerReg, TimerSelection, U64, Bool -> { counter : U16, next_tick_at : [None, At(U64)], last_at : [None, At(U64)] }
+		batch_one = |reg, selection, batch_limit, batch_overflow| {
+			if (batch_overflow) return { counter: 0xFFFF, next_tick_at: At(batch_limit + 1), last_at: At(batch_limit) }
+
+			unchanged =
+				{ counter: reg.counter, next_tick_at: reg.next_tick_at, last_at: None }
+			t = match reg.next_tick_at {
+				At(tick_at) if tick_at <= batch_limit => tick_at
+				_ => return unchanged
+			}
+			match clock_period(reg, selection) {
+				NoClock => unchanged
+				Period(p) => {
+					num_of_timer_tick_until_batch_limit = 1 + (batch_limit - t) // p
+					# batch_limit is before overflow, so counter + tick count fits in U16.
+					new_counter = reg.counter + num_of_timer_tick_until_batch_limit.to_u16_wrap()
+					next_tick_time = t + num_of_timer_tick_until_batch_limit * p
+					new_tick_at = At(next_tick_time)
+					last_at = At(next_tick_time - p)
+					{ counter: new_counter, next_tick_at: new_tick_at, last_at: last_at }
 				}
 			}
 		}
 		if (first_at <= rgs.synced_at) return NoBatch
-		timer0_moment = moment_needs_process(rgs.timer0, Timer0)
+		batch_t0 = mask.bitwise_and(0b1) != 0
+		timer0_moment = moment_needs_process(rgs.timer0, Timer0, batch_t0)
 		match timer0_moment {
 			At(t) if t <= first_at => return NoBatch
 			_ => {}
 		}
-		timer1_moment = moment_needs_process(rgs.timer1, Timer1)
+		batch_t1 = mask.bitwise_and(0b10) != 0
+		timer1_moment = moment_needs_process(rgs.timer1, Timer1, batch_t1)
 		match timer1_moment {
 			At(t) if t <= first_at => return NoBatch
 			_ => {}
 		}
-		timer2_moment = moment_needs_process(rgs.timer2, Timer2)
+		batch_t2 = mask.bitwise_and(0b100) != 0
+		timer2_moment = moment_needs_process(rgs.timer2, Timer2, batch_t2)
 		match timer2_moment {
 			At(t) if t <= first_at => return NoBatch
 			_ => {}
 		}
-		timer3_moment = moment_needs_process(rgs.timer3, Timer3)
+		batch_t3 = mask.bitwise_and(0b1000) != 0
+		timer3_moment = moment_needs_process(rgs.timer3, Timer3, batch_t3)
 		winner = earlier_event(
 			earlier_event(timer0_moment, timer1_moment),
 			earlier_event(timer2_moment, timer3_moment),
@@ -355,10 +366,11 @@ TimerRegs :: {
 			}
 		}
 		if (first_at > batch_limit) return NoBatch
-		r0 = batch_one(rgs.timer0, Timer0, batch_limit)
-		r1 = batch_one(rgs.timer1, Timer1, batch_limit)
-		r2 = batch_one(rgs.timer2, Timer2, batch_limit)
-		r3 = batch_one(rgs.timer3, Timer3, batch_limit)
+		if (mask != 0 and batch_limit == U64.highest) return NoBatch
+		r0 = batch_one(rgs.timer0, Timer0, batch_limit, batch_t0)
+		r1 = batch_one(rgs.timer1, Timer1, batch_limit, batch_t1)
+		r2 = batch_one(rgs.timer2, Timer2, batch_limit, batch_t2)
+		r3 = batch_one(rgs.timer3, Timer3, batch_limit, batch_t3)
 		last = later_event(
 			later_event(r0.last_at, r1.last_at),
 			later_event(r2.last_at, r3.last_at),
@@ -381,18 +393,59 @@ TimerRegs :: {
 		})
 	}
 
-	next_batch_boundary_at : TimerRegs -> [None, At(U64)]
-	next_batch_boundary_at = |rgs| {
+	next_batch_boundary_at : TimerRegs, U8 -> [None, At(U64)]
+	next_batch_boundary_at = |rgs, mask| {
 		earlier_event(
 			earlier_event(
-				moment_needs_process(rgs.timer0, Timer0),
-				moment_needs_process(rgs.timer1, Timer1),
+				moment_needs_process(rgs.timer0, Timer0, mask.bitwise_and(0b1) != 0),
+				moment_needs_process(rgs.timer1, Timer1, mask.bitwise_and(0b10) != 0),
 			),
 			earlier_event(
-				moment_needs_process(rgs.timer2, Timer2),
-				moment_needs_process(rgs.timer3, Timer3),
+				moment_needs_process(rgs.timer2, Timer2, mask.bitwise_and(0b100) != 0),
+				moment_needs_process(rgs.timer3, Timer3, mask.bitwise_and(0b1000) != 0),
 			),
 		)
+	}
+
+	repeated_overflow_candidates : TimerRegs -> OverflowCandidates
+	repeated_overflow_candidates = |rgs| {
+		empty : OverflowCandidates
+		empty = { candidates: 0, requests_irq: 0 }
+		if (rgs.synced_at == U64.highest) return empty
+		expected_tick = At(rgs.synced_at + 1)
+
+		add_timer : OverflowCandidates, TimerReg, TimerSelection, U16 -> OverflowCandidates
+		add_timer = |cur, reg, selection, nxt_timer_reg_control| {
+			# Well if counter == reload == 0xFFFF, it overflows without changing ctr
+			# Before batching, the caller checks whether a FIFO needs the overflow
+			# or a timer IRQ still needs delivery
+			if (reg.counter != 0xFFFF or reg.reload != 0xFFFF) return cur
+			if (clock_period(reg, selection) != Period(1)) return cur
+			# Make sure there is no reload/ctrl change
+			if (reg.pending_reload != None or reg.pending_control != None) return cur
+			if (reg.startup_reload_at != None or reg.next_tick_at != expected_tick) return cur
+			# Not cascading with the next timer
+			if (nxt_timer_reg_control.bitwise_and(0b1000_0100) == 0b1000_0100) return cur
+
+			bit = match selection {
+				Timer0 => 0b1.U8
+				Timer1 => 0b10
+				Timer2 => 0b100
+				Timer3 => 0b1000
+			}
+			candidates = cur.candidates.bitwise_or(bit)
+			requests_irq = if Bits.get_ith_bit_u16_certain(reg.control, 6) {
+				cur.requests_irq.bitwise_or(bit)
+			} else {
+				cur.requests_irq
+			}
+			{ candidates, requests_irq }
+		}
+
+		add_timer(empty, rgs.timer0, Timer0, rgs.timer1.control)
+			|> add_timer(rgs.timer1, Timer1, rgs.timer2.control)
+			|> add_timer(rgs.timer2, Timer2, rgs.timer3.control)
+			|> add_timer(rgs.timer3, Timer3, 0)
 	}
 }
 
@@ -649,10 +702,11 @@ timer_next_event_at = |reg| {
 	)
 }
 
-moment_needs_process : TimerReg, TimerSelection -> [None, At(U64)]
-moment_needs_process = |reg, selection| {
+moment_needs_process : TimerReg, TimerSelection, Bool -> [None, At(U64)]
+moment_needs_process = |reg, selection, batch_overflow| {
 	tick_boundary = match reg.next_tick_at {
 		None => None
+		At(_) if batch_overflow => None
 		At(t) => match clock_period(reg, selection) {
 			NoClock => At(t)
 			Period(p) => {
