@@ -596,18 +596,8 @@ process_event_at = |before, at, timer_at| {
 		)
 	}
 	if SerialRegs.get_completion_at($cur_machine.bus.io_regs.serials) == At(at) {
-		(serial_rgs, irq_mask) = SerialRegs.complete_at($cur_machine.bus.io_regs.serials, at)
-		$cur_machine = {
-			..$cur_machine,
-			bus: {
-				..$cur_machine.bus,
-				io_regs: {
-					..$cur_machine.bus.io_regs,
-					serials: serial_rgs,
-					irq: IrqRegs.hardware_request_interrupts($cur_machine.bus.io_regs.irq, irq_mask),
-				},
-			},
-		}
+		io_regs = IoRegs.complete_serial_at($cur_machine.bus.io_regs, at)
+		$cur_machine = { ..$cur_machine, bus: { ..$cur_machine.bus, io_regs } }
 	}
 	# LCD processing
 	if $cur_machine.next_lcd_at == at {
@@ -626,33 +616,8 @@ process_timer_at = |m, at| {
 		Stopped => Ok((m, 0))
 		_ => {
 			if at >= m.now {
-				(new_timers_rgs, masks) =
-					TimerRegs.process_at(m.bus.io_regs.timers, at)?
-				(new_sound_rgs, fifo_requests) =
-					SoundRegs.on_timer_overflow(m.bus.io_regs.sound, masks.overflow_mask)?
-				# timer overflow + IRQ enabled -> its IF bit is set one cycle later
-				# after 3 cycles, if IE and IME both allow it, signals an IRQ to the CPU
-				# aligning with NBA ^
-				new_irq_rgs =
-					IrqRegs.request_timer_irq(m.bus.io_regs.irq, masks.irq_mask, at)
-				new_dmas = DmaRegs.schedule_pending(DmaRegs.trigger_fifo(m.bus.io_regs.dmas, fifo_requests), at)
-				Ok((
-					{
-						..m,
-						bus: {
-							..m.bus,
-							io_regs: {
-								..m.bus.io_regs,
-								timers: new_timers_rgs,
-								irq: new_irq_rgs,
-								sound: new_sound_rgs,
-								dmas: new_dmas,
-							},
-						},
-						now: at,
-					},
-					masks.overflow_mask,
-				))
+				(io_regs, overflow_mask) = IoRegs.process_timer_at(m.bus.io_regs, at)?
+				Ok(({ ..m, bus: { ..m.bus, io_regs }, now: at }, overflow_mask))
 			} else {
 				Err(WrongEventTime)
 			}
@@ -918,31 +883,19 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 				W16 => Bus.write16(advanced.bus, aligned_addr, 0, val.to_u16_wrap(), Dma(selection), req_kind)?
 				W32 => Bus.write32(advanced.bus, aligned_addr, 0, val, Dma(selection), req_kind)?
 			}
-			scheduled_serials_rgs = if aligned_addr == 0x04000128 {
-				SerialRegs.schedule_pending(new_bus.io_regs.serials, advanced.now)
-			} else {
-				new_bus.io_regs.serials
-			}
-			scheduled_dma_rgs = DmaRegs.schedule_pending(new_bus.io_regs.dmas, advanced.now)
-			(new_dma_rgs, irq_mask) = DmaRegs.complete_unit(scheduled_dma_rgs, selection)?
-			new_irq_rgs = IrqRegs.hardware_request_interrupts(new_bus.io_regs.irq, irq_mask)
+			dma_completed_io_rgs = IoRegs.complete_dma_write(new_bus.io_regs, aligned_addr, advanced.now, selection)?
 
 			next_prefetch = note_prefetch_turned_off(
 				plan.next_prefetch,
 				before_waitcnt,
-				SystemRegs.get_waitcnt(new_bus.io_regs.system),
+				SystemRegs.get_waitcnt(dma_completed_io_rgs.system),
 			)
 			Ok({
 				..advanced,
 				dma_owner: Channel(selection),
 				bus: {
 					..new_bus,
-					io_regs: {
-						..new_bus.io_regs,
-						dmas: new_dma_rgs,
-						irq: new_irq_rgs,
-						serials: scheduled_serials_rgs,
-					},
+					io_regs: dma_completed_io_rgs,
 				},
 				cpu: { ..advanced.cpu, hot: { ..advanced.cpu.hot, gamepak_prefetch: next_prefetch } },
 			})

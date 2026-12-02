@@ -261,6 +261,43 @@ IoRegs := {
 		updated = { ..rgs, keys: new_keys }
 		check_key_irq(updated)
 	}
+
+	complete_serial_at : IoRegs, U64 -> IoRegs
+	complete_serial_at = |rgs, at| {
+		(serials, irq_mask) = SerialRegs.complete_at(rgs.serials, at)
+		{ ..rgs, serials, irq: IrqRegs.hardware_request_interrupts(rgs.irq, irq_mask) }
+	}
+
+	complete_dma_write : IoRegs, U32, U64, U8 -> Try(IoRegs, _)
+	complete_dma_write = |rgs, aligned_addr, now, selection| {
+		serials = if aligned_addr == 0x04000128 {
+			SerialRegs.schedule_pending(rgs.serials, now)
+		} else {
+			rgs.serials
+		}
+		scheduled = DmaRegs.schedule_pending(rgs.dmas, now)
+		(dmas, irq_mask) = DmaRegs.complete_unit(scheduled, selection)?
+		irq = IrqRegs.hardware_request_interrupts(rgs.irq, irq_mask)
+		Ok({ ..rgs, serials, dmas, irq })
+	}
+
+	process_timer_at : IoRegs, U64 -> Try((IoRegs, U8), _)
+	process_timer_at = |rgs, at| {
+		(new_timers_rgs, masks) =
+			TimerRegs.process_at(rgs.timers, at)?
+		(new_sound_rgs, fifo_requests) =
+			SoundRegs.on_timer_overflow(rgs.sound, masks.overflow_mask)?
+		# timer overflow + IRQ enabled -> its IF bit is set one cycle later
+		# after 3 cycles, if IE and IME both allow it, signals an IRQ to the CPU
+		# aligning with NBA ^
+		new_irq_rgs = IrqRegs.request_timer_irq(rgs.irq, masks.irq_mask, at)
+		new_dmas = DmaRegs.schedule_pending(DmaRegs.trigger_fifo(rgs.dmas, fifo_requests), at)
+		Ok((
+			{ ..rgs, timers: new_timers_rgs, sound: new_sound_rgs, irq: new_irq_rgs, dmas: new_dmas },
+			masks.overflow_mask,
+		))
+	}
+
 }
 
 catch_read_side_effect : IoRegs, [Unchanged, Updated(SerialRegs)] -> [Unchanged, Updated(IoRegs)]
