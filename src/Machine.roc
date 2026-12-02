@@ -6,6 +6,7 @@ import Cpu
 import CpuTypes
 import ARM7TDMI
 import Ppu
+import IrqRegs
 import SystemRegs
 import DisplayRegs
 import TimerRegs
@@ -74,7 +75,7 @@ Machine :: {
 		} else {
 			timer_at = TimerRegs.next_event_at(m.bus.io_regs.timers)
 			serial_at = SerialRegs.get_completion_at(m.bus.io_regs.serials)
-			next_timer_irq_at = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+			next_timer_irq_at = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
 
 			earliest = At(next_timer_irq_at)
 				|> earlier_event(serial_at)
@@ -93,7 +94,7 @@ Machine :: {
 		if m.power_state == Stopped {
 			new_keys = KeyRegs.set_pressed(m.bus.io_regs.keys, pressed)
 			if KeyRegs.can_key_irq(new_keys)
-				and Bits.get_ith_bit_u16_certain(SystemRegs.get_interrupt_enables(m.bus.io_regs.system), 12) {
+				and Bits.get_ith_bit_u16_certain(IrqRegs.get_interrupt_enables(m.bus.io_regs.irq), 12) {
 				{ ..m, bus: { ..m.bus, io_regs: { ..m.bus.io_regs, keys: new_keys } }, power_state: Running }
 			} else {
 				{ ..m, bus: { ..m.bus, io_regs: { ..m.bus.io_regs, keys: new_keys } } }
@@ -156,7 +157,7 @@ Machine :: {
 				}
 			}
 			# accept pending irq?
-			ready = if SystemRegs.irq_line_asserted(m.bus.io_regs.system)
+			ready = if IrqRegs.irq_line_asserted(m.bus.io_regs.irq)
 				and !Bits.get_ith_bit_u32_certain(m.cpu.hot.core.cpsr, 7) { # Cpu can block IRQ
 				(advanced, _) = take_opcode(m)?
 				irq_core = ARM7TDMI.handle_irq(advanced.cpu.hot.core)
@@ -176,7 +177,7 @@ Machine :: {
 			}
 			walk_execution_state(fetched, execution_state)
 		} else if m.power_state == Halted {
-			if SystemRegs.enable_pending(m.bus.io_regs.system) != 0 {
+			if IrqRegs.enable_pending(m.bus.io_regs.irq) != 0 {
 				step_forward({ ..m, power_state: Running })
 			} else {
 				# A normal run flow will use run_with_budget() and will not crash into this Err
@@ -203,7 +204,7 @@ U32 -> Try(
 )
 run_halted_until = |m, target, num_of_actions| {
 	if (m.power_state != Halted or m.now >= target or num_of_actions == 0) return Machine.run_until(m, target, num_of_actions)
-	if num_of_actions < 2 or m.dma_owner != None or SystemRegs.enable_pending(m.bus.io_regs.system) != 0 {
+	if num_of_actions < 2 or m.dma_owner != None or IrqRegs.enable_pending(m.bus.io_regs.irq) != 0 {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
 	first = match TimerRegs.next_event_at(m.bus.io_regs.timers) {
@@ -215,7 +216,7 @@ run_halted_until = |m, target, num_of_actions| {
 		At(t) => t.min(m.next_lcd_at)
 	}
 	# Should not batch if there is a LCD/serial/IRQ delivery event in the way
-	batch_barrier_at = lcd_or_serial_at.min(SystemRegs.next_timer_irq_at(m.bus.io_regs.system))
+	batch_barrier_at = lcd_or_serial_at.min(IrqRegs.next_timer_irq_at(m.bus.io_regs.irq))
 	if first <= m.now or first >= batch_barrier_at or first > target or first > U64.highest - 2 {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
@@ -242,7 +243,7 @@ run_one_action : Machine -> Try(Machine, _)
 run_one_action = |m| {
 	match m.power_state {
 		Running => Machine.step_forward(m)
-		Halted if SystemRegs.enable_pending(m.bus.io_regs.system) != 0 => Machine.step_forward(m)
+		Halted if IrqRegs.enable_pending(m.bus.io_regs.irq) != 0 => Machine.step_forward(m)
 		Halted => {
 			after_dma = if (no_dma(m)) m else return deal_with_dma(m)
 			closest_next = next_cpu_event_at(after_dma)
@@ -285,7 +286,7 @@ run_cpu_chunk = |m, target_time, action_budget| {
 		budget: action_budget,
 		schedule_dma: DmaRegs.has_unscheduled(m.bus.io_regs.dmas),
 	}
-	irq_asserted = SystemRegs.irq_line_asserted(m.bus.io_regs.system)
+	irq_asserted = IrqRegs.irq_line_asserted(m.bus.io_regs.irq)
 	(cold_bus, memory_view) = Bus.take_memory_view(m.bus)
 	cold_machine = { ..m, bus: cold_bus }
 	finish_cpu_chunk(cold_machine, Cpu.run_block(memory_view, state, limits, irq_asserted))
@@ -551,7 +552,7 @@ complete_execution = |m, outcome| {
 				Halted
 			} else {
 				if (KeyRegs.can_key_irq(new_ioregs.keys)
-					and Bits.get_ith_bit_u16_certain(SystemRegs.get_interrupt_enables(new_ioregs.system), 12)) Running else Stopped
+					and Bits.get_ith_bit_u16_certain(IrqRegs.get_interrupt_enables(new_ioregs.irq), 12)) Running else Stopped
 			}
 		},
 	})
@@ -564,9 +565,9 @@ process_event_at = |before, at, timer_at| {
 	# Update IRQ delivery before dealing with timer overflows
 	# A new overflow must wait til the nxt cycle to set its pending_interrupts bit
 	io = before.bus.io_regs
-	m = if SystemRegs.next_timer_irq_at(io.system) == at {
-		system = SystemRegs.advance_irq_delivery(io.system, at)
-		{ ..before, bus: { ..before.bus, io_regs: { ..io, system } } }
+	m = if IrqRegs.next_timer_irq_at(io.irq) == at {
+		irq = IrqRegs.advance_irq_delivery(io.irq, at)
+		{ ..before, bus: { ..before.bus, io_regs: { ..io, irq } } }
 	} else {
 		before
 	}
@@ -595,7 +596,7 @@ process_event_at = |before, at, timer_at| {
 		)
 	}
 	if SerialRegs.get_completion_at($cur_machine.bus.io_regs.serials) == At(at) {
-		(serial_rgs, irq) = SerialRegs.complete_at($cur_machine.bus.io_regs.serials, at)
+		(serial_rgs, irq_mask) = SerialRegs.complete_at($cur_machine.bus.io_regs.serials, at)
 		$cur_machine = {
 			..$cur_machine,
 			bus: {
@@ -603,7 +604,7 @@ process_event_at = |before, at, timer_at| {
 				io_regs: {
 					..$cur_machine.bus.io_regs,
 					serials: serial_rgs,
-					system: SystemRegs.hardware_request_interrupts($cur_machine.bus.io_regs.system, irq),
+					irq: IrqRegs.hardware_request_interrupts($cur_machine.bus.io_regs.irq, irq_mask),
 				},
 			},
 		}
@@ -632,8 +633,8 @@ process_timer_at = |m, at| {
 				# timer overflow + IRQ enabled -> its IF bit is set one cycle later
 				# after 3 cycles, if IE and IME both allow it, signals an IRQ to the CPU
 				# aligning with NBA ^
-				new_system_rgs =
-					SystemRegs.request_timer_irq(m.bus.io_regs.system, masks.irq_mask, at)
+				new_irq_rgs =
+					IrqRegs.request_timer_irq(m.bus.io_regs.irq, masks.irq_mask, at)
 				new_dmas = DmaRegs.schedule_pending(DmaRegs.trigger_fifo(m.bus.io_regs.dmas, fifo_requests), at)
 				Ok((
 					{
@@ -643,7 +644,7 @@ process_timer_at = |m, at| {
 							io_regs: {
 								..m.bus.io_regs,
 								timers: new_timers_rgs,
-								system: new_system_rgs,
+								irq: new_irq_rgs,
 								sound: new_sound_rgs,
 								dmas: new_dmas,
 							},
@@ -667,7 +668,7 @@ process_lcd_event = |m, at| {
 		# Hblank will be set every 1007, then for every 1232 it will jump to the next scanline
 		match m.next_lcd_event {
 			EnterHBlank => {
-				(dp_rgs, mask) = DisplayRegs.enter_hblank(m.bus.io_regs.display)
+				(dp_rgs, irq_mask) = DisplayRegs.enter_hblank(m.bus.io_regs.display)
 				new_vcount = DisplayRegs.get_vcount(dp_rgs)
 				(new_dmas, new_ppu) = if new_vcount < 160 {
 					affine_bg2 = DisplayRegs.get_bg2_affine(m.bus.io_regs.display)
@@ -694,13 +695,13 @@ process_lcd_event = |m, at| {
 				} else {
 					(m.bus.io_regs.dmas, m.ppu)
 				}
-				sys_rgs = SystemRegs.hardware_request_interrupts(m.bus.io_regs.system, mask)
-				io_rgs = { ..m.bus.io_regs, display: dp_rgs, system: sys_rgs, dmas: new_dmas }
+				irq_rgs = IrqRegs.hardware_request_interrupts(m.bus.io_regs.irq, irq_mask)
+				io_rgs = { ..m.bus.io_regs, display: dp_rgs, irq: irq_rgs, dmas: new_dmas }
 				new_bus = { ..m.bus, io_regs: io_rgs }
 				Ok({ ..m, ppu: new_ppu, bus: new_bus, next_lcd_event: NextScanline, next_lcd_at: at + 225 })
 			}
 			NextScanline => {
-				(dp_rgs, mask) = DisplayRegs.advance_scanline(m.bus.io_regs.display)
+				(dp_rgs, irq_mask) = DisplayRegs.advance_scanline(m.bus.io_regs.display)
 				new_vcount = DisplayRegs.get_vcount(dp_rgs)
 				new_vid_dma_running = if (new_vcount == 163) DmaRegs.has_video_dma(m.bus.io_regs.dmas) else m.video_dma_running
 				new_dmas = if new_vcount == 160 {
@@ -710,8 +711,8 @@ process_lcd_event = |m, at| {
 				} else {
 					m.bus.io_regs.dmas
 				}
-				sys_rgs = SystemRegs.hardware_request_interrupts(m.bus.io_regs.system, mask)
-				io_rgs = { ..m.bus.io_regs, display: dp_rgs, system: sys_rgs, dmas: new_dmas }
+				irq_rgs = IrqRegs.hardware_request_interrupts(m.bus.io_regs.irq, irq_mask)
+				io_rgs = { ..m.bus.io_regs, display: dp_rgs, irq: irq_rgs, dmas: new_dmas }
 				new_bus = { ..m.bus, io_regs: io_rgs }
 				video_dma_next = new_vid_dma_running and new_vcount < 162 and new_vcount > 1
 				Ok({
@@ -741,7 +742,7 @@ next_cpu_event_at = |m| {
 	earliest_non_lcd_or_irq_delivery_time =
 		next_serial_time |> earlier_event(next_timer_time) |> earlier_event(next_dma_time)
 
-	next_timer_irq_delivery = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+	next_timer_irq_delivery = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
 	earliest_timer_irq_lcd_time = m.next_lcd_at.min(next_timer_irq_delivery)
 	match earliest_non_lcd_or_irq_delivery_time {
 		None => earliest_timer_irq_lcd_time
@@ -766,7 +767,7 @@ next_cpu_block_event_at = |m| {
 	timer_boundary = TimerRegs.next_batch_boundary_at(io_rgs.timers, batchable_timer_overflow_mask(io_rgs))
 	earliest =
 		next_serial_time |> earlier_event(timer_boundary) |> earlier_event(next_dma_time)
-	lcd_or_cpu_irq_at = m.next_lcd_at.min(SystemRegs.next_cpu_irq_edge_at(m.bus.io_regs.system))
+	lcd_or_cpu_irq_at = m.next_lcd_at.min(IrqRegs.next_cpu_irq_edge_at(m.bus.io_regs.irq))
 	match earliest {
 		At(t) => lcd_or_cpu_irq_at.min(t)
 		None => lcd_or_cpu_irq_at
@@ -786,7 +787,7 @@ batchable_timer_overflow_mask : IoRegs -> U8
 batchable_timer_overflow_mask = |rgs| {
 	overflow_candidates = TimerRegs.repeated_overflow_candidates(rgs.timers)
 	if (overflow_candidates.candidates == 0) return 0
-	delivered = SystemRegs.delivered_timer_irq_mask(rgs.system)
+	delivered = IrqRegs.delivered_timer_irq_mask(rgs.irq)
 	remaining = overflow_candidates.requests_irq.bitwise_and(delivered.bitwise_not()).bitwise_not()
 		|> overflow_candidates.candidates.bitwise_and()
 	if (remaining.bitwise_and(0b0011) == 0) return remaining # No T0/T1 candidates remain
@@ -924,12 +925,12 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 			}
 			scheduled_dma_rgs = DmaRegs.schedule_pending(new_bus.io_regs.dmas, advanced.now)
 			(new_dma_rgs, irq_mask) = DmaRegs.complete_unit(scheduled_dma_rgs, selection)?
-			new_sys_rgs = SystemRegs.hardware_request_interrupts(new_bus.io_regs.system, irq_mask)
+			new_irq_rgs = IrqRegs.hardware_request_interrupts(new_bus.io_regs.irq, irq_mask)
 
 			next_prefetch = note_prefetch_turned_off(
 				plan.next_prefetch,
 				before_waitcnt,
-				SystemRegs.get_waitcnt(new_sys_rgs),
+				SystemRegs.get_waitcnt(new_bus.io_regs.system),
 			)
 			Ok({
 				..advanced,
@@ -939,7 +940,7 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 					io_regs: {
 						..new_bus.io_regs,
 						dmas: new_dma_rgs,
-						system: new_sys_rgs,
+						irq: new_irq_rgs,
 						serials: scheduled_serials_rgs,
 					},
 				},
@@ -1222,7 +1223,7 @@ advance_to_with = |m, target, finish_func| {
 	}
 	if (m.power_state == Stopped) return finish_func(m)
 	if (target < m.now) return Err(WrongEventTime)
-	next_timer_irq_at = SystemRegs.next_timer_irq_at(m.bus.io_regs.system)
+	next_timer_irq_at = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
 	lcd_or_serial_or_nxt_timer_irq_at = match SerialRegs.get_completion_at(m.bus.io_regs.serials) {
 		None => m.next_lcd_at.min(next_timer_irq_at)
 		At(t) => t.min(m.next_lcd_at).min(next_timer_irq_at)

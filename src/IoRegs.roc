@@ -1,6 +1,7 @@
 import DisplayRegs
 import DmaRegs
 import TimerRegs
+import IrqRegs
 import SystemRegs
 import SoundRegs
 import SerialRegs
@@ -19,6 +20,7 @@ IoRegs := {
 	timers : TimerRegs,
 	serials : SerialRegs,
 	keys : KeyRegs,
+	irq : IrqRegs,
 	system : SystemRegs,
 }.{
 	init : () -> IoRegs
@@ -30,6 +32,7 @@ IoRegs := {
 			timers: TimerRegs.init(),
 			serials: SerialRegs.init(),
 			keys: KeyRegs.init(),
+			irq: IrqRegs.init(),
 			system: SystemRegs.init(),
 		}
 	}
@@ -66,7 +69,9 @@ IoRegs := {
 					reg: catch_read_side_effect(rgs, intermediate.reg),
 				})
 			}
-			offset if offset >= 0x200 and offset < 0x804 =>
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) =>
+				Ok({ val: IrqRegs.read8(rgs.irq, addr)?, device_mask: 0xFF, reg: Unchanged })
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) =>
 				Ok({ val: SystemRegs.read8(rgs.system, addr)?, device_mask: 0xFF, reg: Unchanged })
 			_ => Ok({ val: 0, device_mask: 0, reg: Unchanged })
 		}
@@ -100,7 +105,9 @@ IoRegs := {
 			}
 			offset if offset >= 0x130 and offset < 0x134 =>
 				Ok({ val: KeyRegs.read16(rgs.keys, addr)?, device_mask: 0xFFFF, reg: Unchanged })
-			offset if offset >= 0x200 and offset < 0x804 =>
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) =>
+				Ok({ val: IrqRegs.read16(rgs.irq, addr)?, device_mask: 0xFFFF, reg: Unchanged })
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) =>
 				Ok({ val: SystemRegs.read16(rgs.system, addr)?, device_mask: 0xFFFF, reg: Unchanged })
 			_ => Ok({ val: 0, device_mask: 0, reg: Unchanged })
 		}
@@ -135,7 +142,9 @@ IoRegs := {
 					reg: catch_read_side_effect(rgs, intermediate.reg),
 				})
 			}
-			offset if offset >= 0x200 and offset < 0x804 =>
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) =>
+				Ok({ val: IrqRegs.read32(rgs.irq, addr)?, device_mask: 0xFFFFFFFF, reg: Unchanged })
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) =>
 				Ok({ val: SystemRegs.read32(rgs.system, addr)?, device_mask: 0xFFFFFFFF, reg: Unchanged })
 			_ => Ok({ val: 0, device_mask: 0, reg: Unchanged })
 		}
@@ -166,7 +175,10 @@ IoRegs := {
 			offset if offset >= 0x134 and offset < 0x200 => {
 				Ok({ ..rgs, serials: SerialRegs.write8(rgs.serials, addr, val)? })
 			}
-			offset if offset >= 0x200 and offset < 0x804 => {
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) => {
+				Ok({ ..rgs, irq: IrqRegs.write8(rgs.irq, addr, val)? })
+			}
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) => {
 				Ok({ ..rgs, system: SystemRegs.write8(rgs.system, addr, val)? })
 			}
 			_ => Ok(rgs)
@@ -198,7 +210,10 @@ IoRegs := {
 			offset if offset >= 0x134 and offset < 0x200 => {
 				Ok({ ..rgs, serials: SerialRegs.write16(rgs.serials, addr, val)? })
 			}
-			offset if offset >= 0x200 and offset < 0x804 => {
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) => {
+				Ok({ ..rgs, irq: IrqRegs.write16(rgs.irq, addr, val)? })
+			}
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) => {
 				Ok({ ..rgs, system: SystemRegs.write16(rgs.system, addr, val)? })
 			}
 			_ => Ok(rgs)
@@ -230,7 +245,10 @@ IoRegs := {
 			offset if offset >= 0x134 and offset < 0x200 => {
 				Ok({ ..rgs, serials: SerialRegs.write32(rgs.serials, addr, val)? })
 			}
-			offset if offset >= 0x200 and offset < 0x804 => {
+			offset if (offset >= 0x200 and offset < 0x204) or (offset >= 0x208 and offset < 0x20C) => {
+				Ok({ ..rgs, irq: IrqRegs.write32(rgs.irq, addr, val)? })
+			}
+			offset if (offset >= 0x204 and offset < 0x208) or (offset >= 0x20C and offset < 0x804) => {
 				Ok({ ..rgs, system: SystemRegs.write32(rgs.system, addr, val)? })
 			}
 			_ => Ok(rgs)
@@ -257,5 +275,5 @@ check_key_irq : IoRegs -> IoRegs
 check_key_irq = |rgs| {
 	(new_keys, should_request) = KeyRegs.poll_irq(rgs.keys)
 	updated = { ..rgs, keys: new_keys }
-	if (should_request) { ..updated, system: SystemRegs.hardware_request_interrupts(rgs.system, 0x1000) } else updated
+	if (should_request) { ..updated, irq: IrqRegs.hardware_request_interrupts(rgs.irq, 0x1000) } else updated
 }
