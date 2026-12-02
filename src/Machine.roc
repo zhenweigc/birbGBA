@@ -75,9 +75,9 @@ Machine :: {
 		} else {
 			timer_at = TimerRegs.next_event_at(m.bus.io_regs.timers)
 			serial_at = SerialRegs.get_completion_at(m.bus.io_regs.serials)
-			next_timer_irq_at = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
+			next_irq_delivery_at = IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq)
 
-			earliest = At(next_timer_irq_at)
+			earliest = At(next_irq_delivery_at)
 				|> earlier_event(serial_at)
 				|> earlier_event(timer_at)
 
@@ -216,7 +216,7 @@ run_halted_until = |m, target, num_of_actions| {
 		At(t) => t.min(m.next_lcd_at)
 	}
 	# Should not batch if there is a LCD/serial/IRQ delivery event in the way
-	batch_barrier_at = lcd_or_serial_at.min(IrqRegs.next_timer_irq_at(m.bus.io_regs.irq))
+	batch_barrier_at = lcd_or_serial_at.min(IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq))
 	if first <= m.now or first >= batch_barrier_at or first > target or first > U64.highest - 2 {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
@@ -467,15 +467,29 @@ walk_memory_execution_state = |before_dma, state| {
 			}
 			scheduled_dma_rgs =
 				DmaRegs.schedule_pending(post_write_bus.io_regs.dmas, io_delay_applied_machine.now)
+			scheduled_irq_rgs =
+				IrqRegs.schedule_ime(post_write_bus.io_regs.irq, io_delay_applied_machine.now)
 			final_bus = if request.addr == 0x4000128 {
 				scheduled_serial_rgs =
 					SerialRegs.schedule_pending(post_write_bus.io_regs.serials, io_delay_applied_machine.now)
 				{
 					..post_write_bus,
-					io_regs: { ..post_write_bus.io_regs, dmas: scheduled_dma_rgs, serials: scheduled_serial_rgs },
+					io_regs: {
+						..post_write_bus.io_regs,
+						dmas: scheduled_dma_rgs,
+						serials: scheduled_serial_rgs,
+						irq: scheduled_irq_rgs,
+					},
 				}
 			} else {
-				{ ..post_write_bus, io_regs: { ..post_write_bus.io_regs, dmas: scheduled_dma_rgs } }
+				{
+					..post_write_bus,
+					io_regs: {
+						..post_write_bus.io_regs,
+						dmas: scheduled_dma_rgs,
+						irq: scheduled_irq_rgs,
+					},
+				}
 			}
 
 			next_execution = ARM7TDMI.resume_write(
@@ -565,7 +579,7 @@ process_event_at = |before, at, timer_at| {
 	# Update IRQ delivery before dealing with timer overflows
 	# A new overflow must wait til the nxt cycle to set its pending_interrupts bit
 	io = before.bus.io_regs
-	m = if IrqRegs.next_timer_irq_at(io.irq) == at {
+	m = if IrqRegs.next_irq_delivery_at(io.irq) == at {
 		irq = IrqRegs.advance_irq_delivery(io.irq, at)
 		{ ..before, bus: { ..before.bus, io_regs: { ..io, irq } } }
 	} else {
@@ -707,7 +721,7 @@ next_cpu_event_at = |m| {
 	earliest_non_lcd_or_irq_delivery_time =
 		next_serial_time |> earlier_event(next_timer_time) |> earlier_event(next_dma_time)
 
-	next_timer_irq_delivery = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
+	next_timer_irq_delivery = IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq)
 	earliest_timer_irq_lcd_time = m.next_lcd_at.min(next_timer_irq_delivery)
 	match earliest_non_lcd_or_irq_delivery_time {
 		None => earliest_timer_irq_lcd_time
@@ -1176,10 +1190,10 @@ advance_to_with = |m, target, finish_func| {
 	}
 	if (m.power_state == Stopped) return finish_func(m)
 	if (target < m.now) return Err(WrongEventTime)
-	next_timer_irq_at = IrqRegs.next_timer_irq_at(m.bus.io_regs.irq)
+	next_irq_delivery_at = IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq)
 	lcd_or_serial_or_nxt_timer_irq_at = match SerialRegs.get_completion_at(m.bus.io_regs.serials) {
-		None => m.next_lcd_at.min(next_timer_irq_at)
-		At(t) => t.min(m.next_lcd_at).min(next_timer_irq_at)
+		None => m.next_lcd_at.min(next_irq_delivery_at)
+		At(t) => t.min(m.next_lcd_at).min(next_irq_delivery_at)
 	}
 	timer_at = TimerRegs.next_event_at(m.bus.io_regs.timers)
 	at = match timer_at {

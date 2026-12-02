@@ -278,6 +278,7 @@ IoRegs := {
 		scheduled = DmaRegs.schedule_pending(rgs.dmas, now)
 		(dmas, irq_mask) = DmaRegs.complete_unit(scheduled, selection)?
 		irq = IrqRegs.hardware_request_interrupts(rgs.irq, irq_mask)
+			|> IrqRegs.schedule_ime(now)
 		Ok({ ..rgs, serials, dmas, irq })
 	}
 
