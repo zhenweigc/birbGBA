@@ -917,6 +917,25 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 	)
 }
 
+# Move {} part out of inner match of deal_with_dma()
+# Why? Well we already have DMA selected in calling matches
+# Hence there is no point to go through all these matches all the time
+dma_run_selected_unit : Machine, [None, Channel(U8)], U8, DmaRegs.Reg, BusTypes.HalfOrWord -> Try(Machine, _)
+dma_run_selected_unit = |m, prior, next_selection, next_reg, next_width| {
+	access_kind = if (prior == Channel(next_selection)) Sequential else NonSequential
+	src_on_gamepak = next_reg.source_addr >= 0x8000000
+	dest_on_gamepak = next_reg.dest_addr >= 0x8000000
+	# Stolen from NBA, only the first Game Pak access in an uninterrupted DMA run requests N
+	# Source reads first, so Game Pak -> Pak is N, S
+	did_access_rom = access_kind == Sequential and !next_reg.first_unit and m.dma_used_gamepak
+	read_kind =
+		if (!did_access_rom and src_on_gamepak) NonSequential else Sequential
+	write_kind =
+		if (!did_access_rom and !src_on_gamepak and dest_on_gamepak) NonSequential else Sequential
+	ready = { ..m, dma_used_gamepak: did_access_rom or src_on_gamepak or dest_on_gamepak }
+	dma_transfer_selected(ready, next_selection, next_reg, next_width, read_kind, write_kind)
+}
+
 dma_transfer_selected : Machine, U8, DmaRegs.Reg, BusTypes.HalfOrWord, BusTypes.ReqKind, BusTypes.ReqKind -> Try(Machine, _)
 dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind| {
 	DmaRegs.validate_transfer(reg, selection, Starting)?
@@ -1021,25 +1040,17 @@ deal_with_dma = |m| {
 				}
 			}
 		}
-		Transfer(selection, reg, _) => {
+		Transfer(selection, reg, width) => {
 			prior = m.dma_owner
 			DmaRegs.validate_transfer(reg, selection, Starting)?
+			# The > 4 is to avoid messing up Sound FIFO, as sound FIFO req to DMA will never be > 4
+			# prior == None -> No DMA occupyin the bus; Whether channel diffs can be figured by dma_run_selected_unit()
+			if (prior != None and reg.remaining > 4) return dma_run_selected_unit(m, prior, selection, reg, width)
+			# Sad slow path blow
 			advanced = if (prior == None) advance_dma_cart_idle(m, 1)? else m
 			match DmaRegs.get_reg_ready_to_io(advanced.bus.io_regs.dmas, advanced.now) {
-				Transfer(next_selection, next_reg, next_width) => {
-					access_kind = if (prior == Channel(next_selection)) Sequential else NonSequential
-					src_on_gamepak = next_reg.source_addr >= 0x8000000
-					dest_on_gamepak = next_reg.dest_addr >= 0x8000000
-					# Stolen from NBA, only the first Game Pak access in an uninterrupted DMA run requests N
-					# Source reads first, so Game Pak -> Pak is N, S
-					did_access_rom = access_kind == Sequential and !next_reg.first_unit and advanced.dma_used_gamepak
-					read_kind =
-						if (!did_access_rom and src_on_gamepak) NonSequential else Sequential
-					write_kind =
-						if (!did_access_rom and !src_on_gamepak and dest_on_gamepak) NonSequential else Sequential
-					ready = { ..advanced, dma_used_gamepak: did_access_rom or src_on_gamepak or dest_on_gamepak }
-					dma_transfer_selected(ready, next_selection, next_reg, next_width, read_kind, write_kind)
-				}
+				Transfer(next_selection, next_reg, next_width) =>
+					dma_run_selected_unit(advanced, prior, next_selection, next_reg, next_width)
 				None => {
 					# Well this can occur now, like this:
 					# DMA3 pending -> vcount advance, DMA3 disabled because vcount == 162
@@ -1156,7 +1167,7 @@ advance_to_with = |m, target, finish_func| {
 
 	# Well, under the newest nightly 11-11, returning to the good old one func recursion is better now
 	# Man WIP langs...
-	process_event_or_batch : Machine, U64, U64, U64, [None, At(U64)] -> Try((Machine, U8), _)
+	process_event_or_batch : Machine, U64, U64, U64, [None, At(U64)] -> Try([Continue(Machine), ReachedTarget(Machine)], _)
 	process_event_or_batch = |
 		given_m,
 		given_target,
@@ -1166,7 +1177,7 @@ advance_to_with = |m, target, finish_func| {
 	| {
 		if given_at > given_m.now and given_at < lcd_or_serial_or_nxt_timer_irq_at {
 			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at - 1)
-			# tick == limit is still in range, it is still withi target & before any timer IRQ/LCD/Serial
+			# tick == limit is still within target & before any timer IRQ/LCD/Serial
 			mask = batchable_timer_overflow_mask(given_m.bus.io_regs)
 			if given_at <= limit {
 				match TimerRegs.try_batch_ticks_to_known_next(given_m.bus.io_regs.timers, limit, given_at, mask) {
@@ -1178,15 +1189,16 @@ advance_to_with = |m, target, finish_func| {
 							# non-overflow ticks CAN schedule pending DMA.
 							dmas: DmaRegs.schedule_pending(given_m.bus.io_regs.dmas, given_at),
 						}
-						return Ok((
-							{ ..given_m, bus: { ..given_m.bus, io_regs: io_rgs }, now: x.last_at },
-							0.U8, # 0 here is useless
-						))
+						if x.last_at == given_target {
+							return Ok(ReachedTarget({ ..given_m, bus: { ..given_m.bus, io_regs: io_rgs }, now: x.last_at }))
+						}
+						return Ok(Continue({ ..given_m, bus: { ..given_m.bus, io_regs: io_rgs }, now: x.last_at }))
 					}
 				}
 			}
 		}
-		process_event_at(given_m, given_at, given_timer_at)
+		(processed, _) = process_event_at(given_m, given_at, given_timer_at)?
+		Ok(Continue(processed))
 	}
 	if (m.power_state == Stopped) return finish_func(m)
 	if (target < m.now) return Err(WrongEventTime)
@@ -1201,8 +1213,11 @@ advance_to_with = |m, target, finish_func| {
 		At(t) => t.min(lcd_or_serial_or_nxt_timer_irq_at)
 	}
 	if at <= target {
-		(processed, _) = process_event_or_batch(m, target, at, lcd_or_serial_or_nxt_timer_irq_at, timer_at)?
-		return advance_to_with(processed, target, finish_func)
+		match process_event_or_batch(m, target, at, lcd_or_serial_or_nxt_timer_irq_at, timer_at)? {
+			Continue(processed) => return advance_to_with(processed, target, finish_func)
+			# Just rtn here, no need to go through all rounds of checks & get_nxt funcs
+			ReachedTarget(processed) => return finish_func(processed)
+		}
 	}
 	finish_func({
 		..m,
