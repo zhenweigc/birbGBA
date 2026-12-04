@@ -1,6 +1,6 @@
 app [Model, program] {
-	roc: "nightly-2026-11-26-890d6c8",
-	rr: platform "https://github.com/lukewilliamboswell/roc-ray/releases/download/0.13.1/default-8QntQnkNftNUXPXxWjhxrzjqcvZ22MeLRbjFbDSfQzqT.tar.zst",
+	roc: "nightly-2026-11-30-67e986d",
+	rr: platform "https://github.com/lukewilliamboswell/roc-ray/releases/download/0.14.0/default-FVprsBFbDLgQMWXEvpcuwJTuakRAeq1dV6jcfG71n8B8.tar.zst",
 }
 
 import rr.App
@@ -72,15 +72,16 @@ program = { init!, update!, render! }
 
 init! : App.Init(Model, _)
 init! = App.init(
-	App.default
-		.with_title("birbGBA")
-		.with_size({ width: 960, height: 640 })
-		.with_frame_pacing(Capped(240))
-		.with_permission(WorkingDirectory(ReadWrite))
-		.with_close_request(Deliver)
-		.with_exit_key(NoExitKey),
+	{
+		title: "birbGBA",
+		size: { width: 960, height: 640 },
+		frame_pacing: Capped(240),
+		permissions: [WorkingDirectory(ReadWrite)],
+		close_request: Deliver,
+		exit_key: NoExitKey,
+	},
 	|io| {
-		dir = io.files().working_directory!()?
+		dir = io.files().open_working_directory!()?
 		bios = dir.read_bytes!("bios.bin")?
 		rom = dir.read_bytes_with!({ path: "game.gba", max_bytes: 64 * 1024 * 1024 })? # Thx Luke
 		kind = Save.detect_save_type(rom)
@@ -114,11 +115,15 @@ init! = App.init(
 update! : Model, App.Input(Msg), App.Io => Try(Model, _)
 update! = |old_model, input, _io| {
 	received = input.messages.fold(old_model, apply_save_message)
-	nxt = if (input.window.close_requested or input.devices.key_pressed(KeyEscape)) { ..received, closing: True } else received
+	nxt = match input.window.close_requested {
+		NoRequest if !input.devices.is_key_pressed(KeyEscape) => received
+		Requested | NoRequest => { ..received, closing: True }
+	}
+	# if (input.window.close_requested or input.devices.key_pressed(KeyEscape)) { ..received, closing: True } else received
 	if (nxt.closing) return finish_close!(nxt, input)
 
 	model = if (save_due(nxt, input.time.monotonic_nanos)) start_save!(nxt, input)? else nxt
-	if input.devices.key_pressed(KeyP) {
+	if input.devices.is_key_pressed(KeyP) {
 		new_pause = !model.paused
 		Ok({
 			..model,
@@ -127,7 +132,7 @@ update! = |old_model, input, _io| {
 			pacing_baseline: None,
 			cycles_per_second: 0,
 		})
-	} else if input.devices.key_pressed(KeyLeftAlt) or input.devices.key_pressed(KeyRightAlt) {
+	} else if input.devices.is_key_pressed(KeyLeftAlt) or input.devices.is_key_pressed(KeyRightAlt) {
 		Ok({ ..model, layout_pick: model.layout_pick.plus_wrap(1).mod_by(default_key_layouts.len()) })
 	} else {
 		if (model.paused) return Ok(model)
@@ -151,7 +156,7 @@ update! = |old_model, input, _io| {
 
 		layout = default_key_layouts.get(model.layout_pick)?
 		held
-			=List.keep_if(layout.bindings, (|binding| input.devices.key_down(binding.host)))
+			=List.keep_if(layout.bindings, (|binding| input.devices.is_key_down(binding.host)))
 		masks = List.map(held, (|binding| binding.mask))
 
 		pressed = List.fold(masks, 0, U16.bitwise_or)
@@ -193,53 +198,40 @@ update! = |old_model, input, _io| {
 
 render! : Model, Draw.Frame => Try({}, [Exit(I64)])
 render! = |model, frame| {
-	Draw.clear!(frame, Color.black)
+	frame.clear!(Color.black)
 
-	draw = Draw.texture_draw(model.texture)
-	Draw.texture!(
-		frame,
-		{
-			..draw,
-			dest: { x: 0, y: 0, width: 960, height: 640 },
-		},
-	)
+	frame.texture!({
+		texture: model.texture,
+		placement: Into({ x: 0, y: 0, width: 960, height: 640 }),
+	})
 
 	speed_percent = model.cycles_per_second / 16_777_216 * 100
 
 	if model.paused {
-		frame.text_at!({ pos: { x: 10, y: 10 }, text: "Paused", size: 20, color: Color.red })
+		frame.text_at!({ position: { x: 10, y: 10 }, text: "Paused", size: 20, color: Color.red })
 	} else {
-		Draw.debug_text!(
-			frame,
-			{
-				pos: { x: 10, y: 10 },
-				text: "Speed: ${speed_percent.to_str()}%",
-				size: 20,
-				color: Color.red,
-			},
-		)
-	}
-	match model.save_status {
-		Failed(_) => Draw.debug_text!(
-			frame,
-			{
-				pos: { x: 10, y: 40 },
-				text: "Save failed; retrying...",
-				size: 20,
-				color: Color.red,
-			},
-		)
-		_ => {}
-	}
-	if (model.closing) Draw.debug_text!(
-		frame,
-		{
-			pos: { x: 10, y: 40 },
-			text: "Saving before exit...",
+		frame.text_at!({
+			position: { x: 10, y: 10 },
+			text: "Speed: ${speed_percent.to_str()}%",
 			size: 20,
 			color: Color.red,
-		},
-	)
+		})
+	}
+	match model.save_status {
+		Failed(_) => frame.text_at!({
+			position: { x: 10, y: 40 },
+			text: "Save failed; retrying...",
+			size: 20,
+			color: Color.red,
+		})
+		_ => {}
+	}
+	if (model.closing) frame.text_at!({
+		position: { x: 10, y: 40 },
+		text: "Saving before exit...",
+		size: 20,
+		color: Color.red,
+	})
 	Ok({})
 }
 
@@ -296,9 +288,9 @@ write_save! : Files.Dir,
 	complete_meta : List(U8),
 } => Try({}, Files.WriteError)
 write_save! = |dir, cxt| {
-	dir.write_bytes!("game.sav.meta", cxt.pending_meta)?
-	dir.write_bytes!("game.sav", cxt.save)?
-	dir.write_bytes!("game.sav.meta", cxt.complete_meta)
+	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.pending_meta })?
+	dir.write_bytes!({ path: "game.sav", contents: cxt.save })?
+	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.complete_meta })
 }
 
 start_save! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength])
