@@ -1,4 +1,6 @@
 import Bits
+import SoundTypes
+
 Sound1Reg : {
 	sound1_cntl : U16,
 	sound1_cnth : U16,
@@ -80,6 +82,19 @@ SoundState :: {
 	master_enabled : SoundState -> Bool
 	master_enabled = |state| Bits.get_ith_bit_u16_certain(state.sound_cntx, 7)
 
+	get_sound_bias : SoundState -> U16
+	get_sound_bias = |state| state.sound_bias
+
+	direct_mix_input : SoundState -> SoundTypes.DirectMixInput
+	direct_mix_input = |state| {
+		{
+			fifo_a_sample: state.fifo_a.sample,
+			fifo_b_sample: state.fifo_b.sample,
+			cnt_h: state.sound_cnth,
+			master_on: master_enabled(state),
+		}
+	}
+
 	fifo_timer_mask : SoundState -> U8
 	fifo_timer_mask = |state| { # 0b1 -> Timer0 selected; 0b10 -> Timer1; 0b11 -> Both
 		if (!master_enabled(state)) return 0
@@ -89,7 +104,7 @@ SoundState :: {
 	}
 
 	# The two bool is to tell if either fifo needs new vals to be inserted
-	on_timer_overflow : SoundState, U8 -> Try((SoundState, { fifo_a : Bool, fifo_b : Bool }), [OutOfBounds])
+	on_timer_overflow : SoundState, U8 -> Try((SoundState, SoundTypes.FifoRequests), [OutOfBounds])
 	on_timer_overflow = |rgs, overflow_mask| {
 		if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
 			timer_a = Bits.get_seg_of_u16_certain(rgs.sound_cnth, 10, 1).to_u8_wrap()

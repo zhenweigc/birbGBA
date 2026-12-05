@@ -1,5 +1,6 @@
 import Bits
 import BusTypes
+import SoundTypes
 
 DMAReg : {
 	sad_l : U16,
@@ -256,7 +257,7 @@ DmaRegs :: {
 	# Follow NBA: FIFO A requests DMA1; FIFO B requests DMA2,
 	# Since they modified to this behavior more recently
 	# and called it a fix
-	trigger_fifo : DmaRegs, { fifo_a : Bool, fifo_b : Bool } -> DmaRegs
+	trigger_fifo : DmaRegs, SoundTypes.FifoRequests -> DmaRegs
 	trigger_fifo = |rgs, requests| {
 		process : DMAReg -> DMAReg
 		process = |reg| {

@@ -12,6 +12,7 @@ import DisplayRegs
 import TimerRegs
 import DmaRegs
 import SoundRegs
+import SoundTypes
 import SerialRegs
 import IoRegs
 import KeyRegs
@@ -32,6 +33,8 @@ Machine :: {
 	next_lcd_at : U64,
 	next_lcd_event : [EnterHBlank, NextScanline, VideoDMARequest],
 	video_dma_running : Bool,
+	last_pcm_at : U64,
+	pending_pcm : List(SoundTypes.PcmSpan),
 }.{
 	init : List(U8), List(U8), Save -> Try(Machine, _)
 	init = |bios, rom, save| {
@@ -46,6 +49,8 @@ Machine :: {
 			next_lcd_at: 1007,
 			next_lcd_event: EnterHBlank,
 			video_dma_running: False,
+			last_pcm_at: 0,
+			pending_pcm: [],
 		})
 	}
 
@@ -191,6 +196,12 @@ Machine :: {
 	advance_to : Machine, U64 -> Try(Machine, _)
 	advance_to = |m, target| advance_to_with(m, target, |advanced| Ok(advanced))
 
+	take_pending_pcm : Machine -> (Machine, List(SoundTypes.PcmSpan))
+	take_pending_pcm = |m| {
+		tail_filled_m = collect_pcm_until(m, m.now)
+		lst_of_sound = tail_filled_m.pending_pcm
+		({ ..tail_filled_m, pending_pcm: [] }, lst_of_sound)
+	}
 }
 
 run_halted_until : Machine,
@@ -441,22 +452,24 @@ walk_memory_execution_state = |before_dma, state| {
 				request.addr,
 				cycles,
 			)
-			io_delay_applied_machine = Machine.advance_to(m, m.now + plan.cycles)?
 
-			before_waitcnt = SystemRegs.get_waitcnt(io_delay_applied_machine.bus.io_regs.system)
+			io_delay_applied_machine = Machine.advance_to(m, m.now + plan.cycles)?
+			pcm_collected_machine = collect_pcm_before_write(io_delay_applied_machine, request.addr, request.width)
+
+			before_waitcnt = SystemRegs.get_waitcnt(pcm_collected_machine.bus.io_regs.system)
 			post_write_bus = if req_bios and cur_addr > 0x3FFF {
-				io_delay_applied_machine.bus
+				pcm_collected_machine.bus
 			} else {
 				match request.width {
-					W8 => io_delay_applied_machine.bus.write8(request.addr, request.val.to_u8_wrap(), request.access_kind)?
-					W16 => io_delay_applied_machine.bus.write16(
+					W8 => pcm_collected_machine.bus.write8(request.addr, request.val.to_u8_wrap(), request.access_kind)?
+					W16 => pcm_collected_machine.bus.write16(
 						request.addr,
 						request.addr_low,
 						request.val.to_u16_wrap(),
 						CpuData,
 						request.access_kind,
 					)?
-					W32 => io_delay_applied_machine.bus.write32(
+					W32 => pcm_collected_machine.bus.write32(
 						request.addr,
 						request.addr_low,
 						request.val,
@@ -466,12 +479,12 @@ walk_memory_execution_state = |before_dma, state| {
 				}
 			}
 			scheduled_dma_rgs =
-				DmaRegs.schedule_pending(post_write_bus.io_regs.dmas, io_delay_applied_machine.now)
+				DmaRegs.schedule_pending(post_write_bus.io_regs.dmas, pcm_collected_machine.now)
 			scheduled_irq_rgs =
-				IrqRegs.schedule_ime(post_write_bus.io_regs.irq, io_delay_applied_machine.now)
+				IrqRegs.schedule_ime(post_write_bus.io_regs.irq, pcm_collected_machine.now)
 			final_bus = if request.addr == 0x4000128 {
 				scheduled_serial_rgs =
-					SerialRegs.schedule_pending(post_write_bus.io_regs.serials, io_delay_applied_machine.now)
+					SerialRegs.schedule_pending(post_write_bus.io_regs.serials, pcm_collected_machine.now)
 				{
 					..post_write_bus,
 					io_regs: {
@@ -497,7 +510,7 @@ walk_memory_execution_state = |before_dma, state| {
 				request.continuation,
 			)?
 
-			cpu_after_wait = io_delay_applied_machine.cpu
+			cpu_after_wait = pcm_collected_machine.cpu
 			next_prefetch = note_prefetch_turned_off(
 				plan.next_prefetch,
 				before_waitcnt,
@@ -505,7 +518,7 @@ walk_memory_execution_state = |before_dma, state| {
 			)
 			next_cpu = { ..cpu_after_wait, hot: { ..cpu_after_wait.hot, gamepak_prefetch: next_prefetch } }
 			walk_memory_execution_state(
-				mark_fetch_nonsequential({ ..io_delay_applied_machine, bus: final_bus, cpu: next_cpu }),
+				mark_fetch_nonsequential({ ..pcm_collected_machine, bus: final_bus, cpu: next_cpu }),
 				next_execution,
 			)
 		}
@@ -629,11 +642,22 @@ process_timer_at = |m, at| {
 	match m.power_state {
 		Stopped => Ok((m, 0))
 		_ => {
-			if at >= m.now {
-				(io_regs, overflow_mask) = IoRegs.process_timer_at(m.bus.io_regs, at)?
-				Ok(({ ..m, bus: { ..m.bus, io_regs }, now: at }, overflow_mask))
+			if (at < m.now) return Err(WrongEventTime)
+			timer_mask = m.bus.io_regs.sound |> SoundRegs.fifo_timer_mask # what timer FIFO A/B picked?
+			(io_regs, overflow_mask) = IoRegs.process_timer_at(m.bus.io_regs, at)?
+			io_updated_m = { ..m, bus: { ..m.bus, io_regs }, now: at }
+			if timer_mask.bitwise_and(overflow_mask) == 0 { # No FIFO selected timer overflowed
+				Ok((io_updated_m, overflow_mask))
 			} else {
-				Err(WrongEventTime)
+				# The sample at `at` still uses the FIFO value from before the overflow
+				match SoundRegs.direct_pcm_span(m.bus.io_regs.sound, m.last_pcm_at, at) {
+					None => Ok(({ ..io_updated_m, last_pcm_at: at }, overflow_mask))
+					Repeat(span) =>
+						Ok((
+							{ ..io_updated_m, pending_pcm: io_updated_m.pending_pcm.append(span), last_pcm_at: at },
+							overflow_mask,
+						))
+				}
 			}
 		}
 	}
@@ -893,11 +917,13 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 		m.now + plan.cycles,
 		|advanced| {
 			before_waitcnt = SystemRegs.get_waitcnt(advanced.bus.io_regs.system)
+			pcm_collected_machine = collect_pcm_before_write(advanced, aligned_addr, bus_width)
 			new_bus = match width {
-				W16 => Bus.write16(advanced.bus, aligned_addr, 0, val.to_u16_wrap(), Dma(selection), req_kind)?
-				W32 => Bus.write32(advanced.bus, aligned_addr, 0, val, Dma(selection), req_kind)?
+				W16 => Bus.write16(pcm_collected_machine.bus, aligned_addr, 0, val.to_u16_wrap(), Dma(selection), req_kind)?
+				W32 => Bus.write32(pcm_collected_machine.bus, aligned_addr, 0, val, Dma(selection), req_kind)?
 			}
-			dma_completed_io_rgs = IoRegs.complete_dma_write(new_bus.io_regs, aligned_addr, advanced.now, selection)?
+			dma_completed_io_rgs =
+				IoRegs.complete_dma_write(new_bus.io_regs, aligned_addr, pcm_collected_machine.now, selection)?
 
 			next_prefetch = note_prefetch_turned_off(
 				plan.next_prefetch,
@@ -905,13 +931,16 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 				SystemRegs.get_waitcnt(dma_completed_io_rgs.system),
 			)
 			Ok({
-				..advanced,
+				..pcm_collected_machine,
 				dma_owner: Channel(selection),
 				bus: {
 					..new_bus,
 					io_regs: dma_completed_io_rgs,
 				},
-				cpu: { ..advanced.cpu, hot: { ..advanced.cpu.hot, gamepak_prefetch: next_prefetch } },
+				cpu: {
+					..pcm_collected_machine.cpu,
+					hot: { ..pcm_collected_machine.cpu.hot, gamepak_prefetch: next_prefetch },
+				},
 			})
 		},
 	)
@@ -1243,4 +1272,21 @@ note_prefetch_turned_off = |cur_f, before, after| {
 	} else {
 		cur_f
 	}
+}
+
+collect_pcm_until : Machine, U64 -> Machine
+collect_pcm_until = |m, at| {
+	sound_rgs = m.bus.io_regs.sound
+	match SoundRegs.direct_pcm_span(sound_rgs, m.last_pcm_at, at) {
+		None => { ..m, last_pcm_at: at }
+		Repeat(x) =>
+			{ ..m, last_pcm_at: at, pending_pcm: m.pending_pcm.append(x) }
+	}
+}
+
+collect_pcm_before_write : Machine, U32, BusTypes.Width -> Machine
+collect_pcm_before_write = |m, addr, width| {
+	if (addr < 0x4000080 or addr > 0x4000089) return m
+	if (!SoundRegs.write_may_change_direct_pcm(addr - 0x4000000, width)) return m
+	collect_pcm_until(m, m.now)
 }

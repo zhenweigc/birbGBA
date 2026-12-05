@@ -12,6 +12,7 @@ import rr.Assets
 import rr.Trace
 import rr.Files
 import rr.Task
+import rr.Audio
 
 import src/Machine
 import src/Save
@@ -20,6 +21,7 @@ import src/EEPROM
 import src/FLASH
 import src/Bus
 import src/Bits
+import src/SoundTypes
 
 Binding : { host : Keys.Key, mask : U16 }
 
@@ -62,6 +64,9 @@ Model : {
 	save_status : [Idle, Saving, Failed(Files.WriteError)],
 	last_save_attempt_ns : U64,
 	closing : Bool,
+	pcm_remainder : U64,
+	pcm_pending : List(I16),
+	pcm_stream : Audio.PcmStream,
 }
 
 Msg : [
@@ -108,6 +113,10 @@ init! = App.init(
 			save_status: Idle,
 			last_save_attempt_ns: 0,
 			closing: False,
+			pcm_remainder: 0,
+			pcm_pending: [],
+			pcm_stream: Audio.open_pcm_stream!({})
+				|> Try.map_err(|err| PcmOpenFailed(err))?,
 		})
 	},
 )
@@ -345,18 +354,37 @@ finish_close! = |model, input| {
 
 advance_due! : Model, U64, U8 => Try(Model, _)
 advance_due! = |model, target_cycles, frames_left| {
-	if frames_left == 0 or model.next_vblank > target_cycles {
-		return Ok(model)
+	leftover = submit_pcm_blocks!(model.pcm_stream, model.pcm_pending)
+		|> Try.map_err(|err| PcmSubmissionFailed(err))?
+
+	# A full 1024 block -> Queue full; hence do not advance video to avoid vid-sound split
+	if leftover.len() >= 1024 or frames_left == 0 or model.next_vblank > target_cycles {
+		return Ok({ ..model, pcm_pending: leftover })
 	}
+
 	zone_run = Trace.begin!("machine.run_until")
 	pending = Machine.run_until(model.machine, model.next_vblank, 50_000000)
 	Trace.end!(zone_run)
 	result = pending?
-	advanced = { ..model, machine: result.machine }
+	(drained, spans) = Machine.take_pending_pcm(result.machine) # take sound samples out
+	pcm = spans.fold(
+		{ remainder: model.pcm_remainder, samples: leftover },
+		|state, span| {
+			{ host_frames, remainder } = count_48k_frames(span, state.remainder)
+			{
+				remainder,
+				samples: append_pcm_frames(state.samples, span.sample, host_frames),
+			}
+		},
+	)
+
+	unsubmitted = submit_pcm_blocks!(model.pcm_stream, pcm.samples)
+		|> Try.map_err(|err| PcmSubmissionFailed(err))?
+	advanced = { ..model, machine: drained, pcm_remainder: pcm.remainder, pcm_pending: unsubmitted }
 	match result.reason {
 		ReachedTarget => {
 			zone_pixels = Trace.begin!("framebuffer.rgba")
-			pixels = Machine.get_framebuffer(result.machine).map(rgb555_to_rgba)
+			pixels = Machine.get_framebuffer(drained).map(rgb555_to_rgba)
 			Trace.end!(zone_pixels)
 
 			zone_upload = Trace.begin!("texture.upload")
@@ -442,3 +470,33 @@ save_due = |model, time| {
 
 ecc_len_for : U64 -> U64
 ecc_len_for = |byte_len| ((byte_len + 2) // 3) * 3
+
+count_48k_frames : SoundTypes.PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
+count_48k_frames = |span, remainder| {
+	covered_cycles = span.frames.to_u128() * span.period_cycles.to_u128()
+	total = remainder.to_u128() + covered_cycles * 48000
+	host_frames = (total // 16_777_216).to_u64_wrap()
+	{ host_frames, remainder: total.mod_by(16_777_216).to_u64_wrap() }
+}
+
+append_pcm_frames : List(I16), SoundTypes.StereoSample, U64 -> List(I16)
+append_pcm_frames = |samples, cur_stereo_sample, host_frames| {
+	if (host_frames == 0) return samples
+	List.repeat({}, host_frames)
+		|> List.fold(samples, |acc, _| acc.append(cur_stereo_sample.left).append(cur_stereo_sample.right))
+}
+
+submit_pcm_blocks! : Audio.PcmStream, List(I16) => Try(List(I16), _)
+submit_pcm_blocks! = |stream, pending| {
+	if (pending.len() < 1024) return Ok(pending)
+	out = pending.take_first(1024)
+	match stream.submit!(out) {
+		Ok({}) => {
+			nxt = pending.drop_first(1024)
+			if (nxt.len() < 1024) return Ok(nxt)
+			submit_pcm_blocks!(stream, nxt)
+		}
+		Err(QueueFull) => Ok(pending)
+		Err(e) => Err(e)
+	}
+}

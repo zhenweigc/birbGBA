@@ -1,5 +1,8 @@
 import BusTypes
+import SoundTypes
 import SoundState
+import SoundMix
+import SoundClock
 
 SoundRegs :: {
 	state : Box(SoundState),
@@ -57,7 +60,7 @@ SoundRegs :: {
 		Ok({ state: Box.box(new_state) })
 	}
 
-	on_timer_overflow : SoundRegs, U8 -> Try((SoundRegs, { fifo_a : Bool, fifo_b : Bool }), [OutOfBounds])
+	on_timer_overflow : SoundRegs, U8 -> Try((SoundRegs, SoundTypes.FifoRequests), [OutOfBounds])
 	on_timer_overflow = |rgs, overflow_mask| {
 		if (overflow_mask.bitwise_and(3) == 0) return Ok((rgs, { fifo_a: False, fifo_b: False }))
 
@@ -73,7 +76,32 @@ SoundRegs :: {
 
 	fifo_timer_mask : SoundRegs -> U8
 	fifo_timer_mask = |rgs| SoundState.fifo_timer_mask(Box.unbox(rgs.state))
+
+	# If rtn (f, p, sample) -> all f audio frames in (from, now] all have sample as stero val
+	# None -> not sample point yet; do not confuse with left & right both 0
+	direct_pcm_span : SoundRegs, U64, U64 -> [None, Repeat(SoundTypes.PcmSpan)]
+	direct_pcm_span = |rgs, from, now| {
+		unboxed_state = Box.unbox(rgs.state)
+		bias = SoundState.get_sound_bias(unboxed_state)
+		timing = SoundClock.pcm_timing_between(from, now, bias)
+		if (timing.frames == 0) return None
+		s_sample = direct_sample(unboxed_state)
+		Repeat({ frames: timing.frames, period_cycles: timing.period_cycles, sample: s_sample })
+	}
+
+	write_may_change_direct_pcm : U32, BusTypes.Width -> Bool
+	write_may_change_direct_pcm = |offset, width| {
+		match offset {
+			0x82 | 0x83 | 0x84 | 0x88 | 0x89 if width == W8 => True
+			0x82 | 0x84 | 0x88 if width == W16 => True
+			0x80 | 0x84 | 0x88 if width == W32 => True
+			_ => False
+		}
+	}
 }
+
+direct_sample : SoundState -> SoundTypes.StereoSample
+direct_sample = |state| SoundState.direct_mix_input(state) |> SoundMix.mix_direct
 
 read8 : SoundRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32), OutOfBounds])
 read8 = |rgs, addr| {
