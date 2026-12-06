@@ -2,6 +2,11 @@ import Bits
 import SoundTypes
 
 SoundMix :: {}.{
+	mix_stereo : SoundTypes.StereoSample, SoundTypes.StereoSample -> SoundTypes.StereoSample
+	mix_stereo = |s1, s2| {
+		{ left: s1.left.plus_wrap(s2.left), right: s1.right.plus_wrap(s2.right) }
+	}
+
 	mix_direct : SoundTypes.DirectMixInput -> SoundTypes.StereoSample
 	mix_direct = |dmi| {
 		if (!dmi.master_on) return { left: 0, right: 0 }
@@ -18,6 +23,43 @@ SoundMix :: {}.{
 			+ (if (Bits.get_ith_bit_u16_certain(dmi.cnt_h, 13)) scaled_b else 0.I16)
 		right = (if (Bits.get_ith_bit_u16_certain(dmi.cnt_h, 8)) scaled_a else 0.I16)
 			+ (if (Bits.get_ith_bit_u16_certain(dmi.cnt_h, 12)) scaled_b else 0.I16)
+		{ left, right }
+	}
+
+	mix_sound2 : SoundTypes.Sound2MixInput -> SoundTypes.StereoSample
+	mix_sound2 = |psg2_in| {
+		if (!psg2_in.master_on) return { left: 0, right: 0 }
+		route_sound2(psg2_in.level, psg2_in.cnt_l)
+			|> apply_psg_volume(psg2_in.cnt_l)
+			|> apply_psg_ratio(psg2_in.cnt_h)
+	}
+
+	route_sound2 : U8, U16 -> SoundTypes.StereoSample
+	route_sound2 = |level, sound_cnt_l| {
+		left = if ((Bits.get_ith_bit_u16_certain(sound_cnt_l, 13))) level.to_i16() else 0
+		right = if (Bits.get_ith_bit_u16_certain(sound_cnt_l, 9)) level.to_i16() else 0
+		{ left, right }
+	}
+
+	apply_psg_volume : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
+	apply_psg_volume = |routed, sound_cnt_l| {
+		left = Bits.get_seg_of_u16_certain(sound_cnt_l, 4, 3).to_u8_wrap().to_i16()
+			|> I16.plus_wrap(1)
+			|> I16.times_wrap(routed.left)
+		right = Bits.get_seg_of_u16_certain(sound_cnt_l, 0, 3).to_u8_wrap().to_i16()
+			|> I16.plus_wrap(1)
+			|> I16.times_wrap(routed.right)
+		{ left, right }
+	}
+
+	apply_psg_ratio : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
+	apply_psg_ratio = |sample, sound_cnt_h| {
+		(left, right) = match Bits.get_seg_of_u16_certain(sound_cnt_h, 0, 2) {
+			0 => (sample.left // 2, sample.right // 2)
+			1 => return sample
+			2 => (sample.left.times_wrap(2), sample.right.times_wrap(2))
+			_ => (sample.left.times_wrap(4), sample.right.times_wrap(4)) # Banned by the manual, follow mGBA here.
+		}
 		{ left, right }
 	}
 }

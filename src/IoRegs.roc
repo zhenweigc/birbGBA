@@ -282,10 +282,8 @@ IoRegs := {
 		Ok({ ..rgs, serials, dmas, irq })
 	}
 
-	process_timer_at : IoRegs, U64 -> Try((IoRegs, U8), _)
-	process_timer_at = |rgs, at| {
-		(new_timers_rgs, masks) =
-			TimerRegs.process_at(rgs.timers, at)?
+	apply_timer_result : IoRegs, U64, TimerRegs, { overflow_mask : U8, irq_mask : U16 } -> Try((IoRegs, U8), _)
+	apply_timer_result = |rgs, at, new_timers_rgs, masks| {
 		(new_sound_rgs, fifo_requests) =
 			SoundRegs.on_timer_overflow(rgs.sound, masks.overflow_mask)?
 		# timer overflow + IRQ enabled -> its IF bit is set one cycle later

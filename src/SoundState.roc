@@ -26,6 +26,16 @@ Sound2Reg : {
 	sound2_cnth : U16,
 }
 
+Sound2State : {
+	enabled : Bool,
+	length_counter : U8,
+	current_volume : U8,
+	envelope_timer : U8,
+	envelope_running : Bool,
+	frequency_timer : U32,
+	duty_position : U8,
+}
+
 Sound3Reg : {
 	sound3_cntl : U16,
 	sound3_cnth : U16,
@@ -51,6 +61,7 @@ SoundState :: {
 	sound1 : Sound1Reg,
 	sound1state : Sound1State,
 	sound2 : Sound2Reg,
+	sound2state : Sound2State,
 	sound3 : Sound3Reg,
 	sound4 : Sound4Reg,
 	sound_cntl : U16,
@@ -67,6 +78,7 @@ SoundState :: {
 			sound1: sound1_init(),
 			sound1state: sound1_state_init(),
 			sound2: sound2_init(),
+			sound2state: sound2_state_init(),
 			sound3: sound3_init(),
 			sound4: sound4_init(),
 			sound_cntl: 0,
@@ -94,6 +106,25 @@ SoundState :: {
 			master_on: master_enabled(state),
 		}
 	}
+
+	sound2_mix_input : SoundState -> SoundTypes.Sound2MixInput
+	sound2_mix_input = |state| {
+		{
+			level: sound2_sample_level(state.sound2, state.sound2state),
+			cnt_l: state.sound_cntl,
+			cnt_h: state.sound_cnth,
+			master_on: master_enabled(state),
+		}
+	}
+
+	advance_psg : SoundState, U64 -> SoundState
+	advance_psg = |state, elapsed_cycles| {
+		if (!psg_needs_clock(state)) return state # Only PSG2 is implemented rn, so....Its ok to guard like this rn
+		{ ..state, sound2state: sound2_advance_phase(state.sound2, state.sound2state, elapsed_cycles) }
+	}
+
+	psg_needs_clock : SoundState -> Bool
+	psg_needs_clock = |state| state.sound2state.enabled
 
 	fifo_timer_mask : SoundState -> U8
 	fifo_timer_mask = |state| { # 0b1 -> Timer0 selected; 0b10 -> Timer1; 0b11 -> Both
@@ -242,14 +273,20 @@ SoundState :: {
 			0x82 => Ok(rgs.sound_cnth.bitwise_and(0b111_0111_0000_1111).to_u8_wrap())
 			0x83 => Ok(rgs.sound_cnth.shr_wrap(8).to_u8_wrap().bitwise_and(0b111_0111))
 			0x84 => Ok(
-				rgs.sound_cntx.bitwise_and(0b1000_1110).to_u8_wrap()
+				rgs.sound_cntx.bitwise_and(0b1000_1100).to_u8_wrap()
 					+ (
 						if rgs.sound1state.enabled {
 							1
 						} else {
 							0
 						}
-					),
+					) + (
+					if rgs.sound2state.enabled {
+						0b10
+					} else {
+						0
+					}
+				),
 			)
 			0x85 => Ok(rgs.sound_cntx.shr_wrap(8).to_u8_wrap().bitwise_and(0b1000_1111))
 			0x86 | 0x87 => Ok(0)
@@ -340,14 +377,20 @@ SoundState :: {
 			}
 			0x82 => Ok(rgs.sound_cnth.bitwise_and(0b111_0111_0000_1111))
 			0x84 => Ok(
-				rgs.sound_cntx.bitwise_and(0b1000_1110)
+				rgs.sound_cntx.bitwise_and(0b1000_1100)
 					+ (
 						if rgs.sound1state.enabled {
 							1
 						} else {
 							0
 						}
-					),
+					) + (
+					if rgs.sound2state.enabled {
+						0b10
+					} else {
+						0
+					}
+				),
 			)
 			0x86 => Ok(0)
 			0x88 => Ok(rgs.sound_bias.bitwise_and(0b1100_0011_1111_1110))
@@ -427,7 +470,29 @@ SoundState :: {
 				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
 					old_val = rgs.sound2.sound2_cntl
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
-					write16(rgs, 0x68, adjusted_val)
+					if !isHi {
+						Ok({
+							..rgs,
+							sound2: { ..rgs.sound2, sound2_cntl: adjusted_val },
+							sound2state: {
+								..rgs.sound2state,
+								length_counter: 64 - Bits.get_seg_of_u8_certain(val, 0, 6).to_u8_wrap(),
+							},
+						})
+					} else {
+						Ok({
+							..rgs,
+							sound2: { ..rgs.sound2, sound2_cntl: adjusted_val },
+							sound2state: {
+								..rgs.sound2state,
+								enabled: if Bits.get_seg_of_u8_certain(val, 3, 5) == 0 {
+									False
+								} else {
+									rgs.sound2state.enabled
+								},
+							},
+						})
+					}
 				} else {
 					Ok(rgs)
 				}
@@ -575,11 +640,14 @@ SoundState :: {
 			}
 			0x66 => Ok(rgs)
 			0x68 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				new_sound2reg = { ..rgs.sound2, sound2_cntl: val }
 				Ok({
 					..rgs,
-					sound2: {
-						..rgs.sound2,
-						sound2_cntl: val,
+					sound2: new_sound2reg,
+					sound2state: {
+						..rgs.sound2state,
+						length_counter: 64 - Bits.get_seg_of_u16_certain(val, 0, 6).to_u8_wrap(),
+						enabled: rgs.sound2state.enabled and sound2_dac_on(new_sound2reg),
 					},
 				})
 			} else {
@@ -587,13 +655,15 @@ SoundState :: {
 			}
 			0x6A => Ok(rgs)
 			0x6C => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
-				Ok({
-					..rgs,
-					sound2: {
-						..rgs.sound2,
-						sound2_cnth: val.bitwise_and(0b100_0111_1111_1111),
-					},
-				})
+				new_sound2 = {
+					..rgs.sound2,
+					sound2_cnth: val.bitwise_and(0b100_0111_1111_1111),
+				}
+				if Bits.get_ith_bit_u16_certain(val, 15) {
+					Ok({ ..rgs, sound2: new_sound2, sound2state: sound2_trigger(new_sound2, rgs.sound2state) })
+				} else {
+					Ok({ ..rgs, sound2: new_sound2 })
+				}
 			} else {
 				Ok(rgs)
 			}
@@ -686,6 +756,7 @@ SoundState :: {
 						sound1: sound1_init(),
 						sound1state: sound1_state_init(),
 						sound2: sound2_init(),
+						sound2state: sound2_state_init(),
 						sound3: sound3_init(),
 						sound4: sound4_init(),
 						fifo_a: new_fifo_a,
@@ -792,8 +863,84 @@ sound1_trigger = |reg, state| {
 	}
 }
 
+square_step_cycles : U16 -> U32 # https://problemkaputt.de/gbatek-gba-sound-channel-1-tone-sweep.htm
+square_step_cycles = |freq_reg| { # Say we want 256hz sound, then 16777216/(256 * 8) = 8192 cycle per sound step
+	freq = Bits.get_seg_of_u16_certain(freq_reg, 0, 11).to_u32()
+	16 * (2048 - freq)
+}
+
+square_duty_high : U8, U8 -> Bool
+square_duty_high = |duty_cycle, duty_position| {
+	# Directly stolen for audio.c of mGBA; _squareChannelDuty
+	match duty_cycle {
+		0 => duty_position == 7
+		1 => duty_position == 0 or duty_position == 7
+		2 => duty_position == 0 or duty_position >= 5
+		_ => duty_position > 0 and duty_position < 7
+	}
+}
+
 sound2_init : () -> Sound2Reg
 sound2_init = || { sound2_cntl: 0, sound2_cnth: 0 }
+
+sound2_state_init : () -> Sound2State
+sound2_state_init = || {
+	enabled: False,
+	length_counter: 0,
+	current_volume: 0,
+	envelope_timer: 0,
+	envelope_running: False,
+	frequency_timer: 0,
+	duty_position: 0,
+}
+
+sound2_dac_on : Sound2Reg -> Bool
+sound2_dac_on = |reg| reg.sound2_cntl.bitwise_and(0b1111_1000_0000_0000) != 0
+
+sound2_trigger : Sound2Reg, Sound2State -> Sound2State
+sound2_trigger = |reg, state| {
+	envelope_period = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 8, 3).to_u8_wrap()
+	envelope_increase = Bits.get_ith_bit_u16_certain(reg.sound2_cntl, 11)
+	cur_vol = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 12, 4).to_u8_wrap()
+	{
+		..state,
+		enabled: sound2_dac_on(reg),
+		current_volume: cur_vol,
+		length_counter: if (state.length_counter == 0) 64 else state.length_counter,
+		envelope_running: envelope_period != 0
+			and ((cur_vol < 15 and envelope_increase)
+				or (cur_vol > 0 and !envelope_increase)),
+		envelope_timer: envelope_period,
+	}
+}
+
+# Generally called by Machine, given current state of PSG2 & this amount of cycles
+# What will the PSG2 look like?
+sound2_advance_phase : Sound2Reg, Sound2State, U64 -> Sound2State
+sound2_advance_phase = |reg, state, elapsed_cycles| {
+	if (elapsed_cycles == 0) return state
+	step_cycles = square_step_cycles(reg.sound2_cnth).to_u64()
+	remaining = if state.frequency_timer == 0 {
+		step_cycles
+	} else {
+		state.frequency_timer.to_u64()
+	}
+	if (elapsed_cycles < remaining) return { ..state, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
+
+	extra = elapsed_cycles - remaining
+	steps = 1 + extra // step_cycles
+	new_duty_position = (state.duty_position.to_u64() + steps).mod_by(8).to_u8_wrap()
+	new_frequency_timer = (step_cycles - extra.mod_by(step_cycles)).to_u32_wrap()
+	{ ..state, frequency_timer: new_frequency_timer, duty_position: new_duty_position }
+}
+
+sound2_sample_level : Sound2Reg, Sound2State -> U8
+sound2_sample_level = |reg, state| {
+	if (!state.enabled) return 0
+
+	duty_cycle = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 6, 2).to_u8_wrap()
+	if (square_duty_high(duty_cycle, state.duty_position)) state.current_volume else 0
+}
 
 sound3_init : () -> Sound3Reg
 sound3_init = || { sound3_cntl: 0, sound3_cnth: 0, sound3_cntx: 0 }

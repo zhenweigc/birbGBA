@@ -77,24 +77,53 @@ SoundRegs :: {
 	fifo_timer_mask : SoundRegs -> U8
 	fifo_timer_mask = |rgs| SoundState.fifo_timer_mask(Box.unbox(rgs.state))
 
-	# If rtn (f, p, sample) -> all f audio frames in (from, now] all have sample as stero val
-	# None -> not sample point yet; do not confuse with left & right both 0
-	direct_pcm_span : SoundRegs, U64, U64 -> [None, Repeat(SoundTypes.PcmSpan)]
-	direct_pcm_span = |rgs, from, now| {
+	collect_pcm_between : SoundRegs, U64, U64, List(SoundTypes.PcmSpan) -> (SoundRegs, List(SoundTypes.PcmSpan))
+	collect_pcm_between = |rgs, from, now, pending| {
 		unboxed_state = Box.unbox(rgs.state)
 		bias = SoundState.get_sound_bias(unboxed_state)
 		timing = SoundClock.pcm_timing_between(from, now, bias)
-		if (timing.frames == 0) return None
-		s_sample = direct_sample(unboxed_state)
-		Repeat({ frames: timing.frames, period_cycles: timing.period_cycles, sample: s_sample })
+		if timing.frames == 0 {
+			if (!SoundState.psg_needs_clock(unboxed_state)) return (rgs, pending)
+			elapsed_cycles = now - from
+			return (
+				{ state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box },
+				pending,
+			)
+		}
+		direct = direct_sample(unboxed_state)
+
+		if !SoundState.psg_needs_clock(unboxed_state) {
+			return (
+				rgs,
+				pending.append({ frames: timing.frames, period_cycles: timing.period_cycles, sample: direct }),
+			)
+		}
+
+		var $frame_left = timing.frames - 1
+		var $state = SoundState.advance_psg(unboxed_state, timing.cycles_to_first)
+		mixed_stereo =
+			direct |> SoundMix.mix_stereo(sound2_sample($state))
+		var $sampled =
+			pending.append({ frames: 1, period_cycles: timing.period_cycles, sample: mixed_stereo })
+
+		while $frame_left > 0 {
+			$state = SoundState.advance_psg($state, timing.period_cycles)
+			sample =
+				direct |> SoundMix.mix_stereo(sound2_sample($state))
+			$sampled =
+				$sampled.append({ frames: 1, period_cycles: timing.period_cycles, sample })
+			$frame_left = $frame_left - 1
+		}
+		$state = SoundState.advance_psg($state, now.mod_by(timing.period_cycles))
+		({ state: Box.box($state) }, $sampled)
 	}
 
-	write_may_change_direct_pcm : U32, BusTypes.Width -> Bool
-	write_may_change_direct_pcm = |offset, width| {
+	write_may_change_pcm : U32, BusTypes.Width -> Bool
+	write_may_change_pcm = |offset, width| {
 		match offset {
-			0x82 | 0x83 | 0x84 | 0x88 | 0x89 if width == W8 => True
-			0x82 | 0x84 | 0x88 if width == W16 => True
-			0x80 | 0x84 | 0x88 if width == W32 => True
+			0x68 | 0x69 | 0x6C | 0x6D | 0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x88 | 0x89 if width == W8 => True
+			0x68 | 0x6C | 0x80 | 0x82 | 0x84 | 0x88 if width == W16 => True
+			0x68 | 0x6C | 0x80 | 0x84 | 0x88 if width == W32 => True
 			_ => False
 		}
 	}
@@ -102,6 +131,9 @@ SoundRegs :: {
 
 direct_sample : SoundState -> SoundTypes.StereoSample
 direct_sample = |state| SoundState.direct_mix_input(state) |> SoundMix.mix_direct
+
+sound2_sample : SoundState -> SoundTypes.StereoSample
+sound2_sample = |state| SoundState.sound2_mix_input(state) |> SoundMix.mix_sound2
 
 read8 : SoundRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32), OutOfBounds])
 read8 = |rgs, addr| {

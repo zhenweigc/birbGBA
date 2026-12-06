@@ -644,21 +644,20 @@ process_timer_at = |m, at| {
 		_ => {
 			if (at < m.now) return Err(WrongEventTime)
 			timer_mask = m.bus.io_regs.sound |> SoundRegs.fifo_timer_mask # what timer FIFO A/B picked?
-			(io_regs, overflow_mask) = IoRegs.process_timer_at(m.bus.io_regs, at)?
-			io_updated_m = { ..m, bus: { ..m.bus, io_regs }, now: at }
-			if timer_mask.bitwise_and(overflow_mask) == 0 { # No FIFO selected timer overflowed
-				Ok((io_updated_m, overflow_mask))
+
+			# Keep overflow detection separate from the FIFO update;
+			# a PCM sample at `at` still uses the pre-overflow FIFO sample
+			(new_timers_rgs, masks) =
+				TimerRegs.process_at(m.bus.io_regs.timers, at)?
+			before_fifo = if timer_mask.bitwise_and(masks.overflow_mask) != 0 {
+				collect_pcm_until(m, at) # Sample sound with PSGs & FIFO value before overflow
 			} else {
-				# The sample at `at` still uses the FIFO value from before the overflow
-				match SoundRegs.direct_pcm_span(m.bus.io_regs.sound, m.last_pcm_at, at) {
-					None => Ok(({ ..io_updated_m, last_pcm_at: at }, overflow_mask))
-					Repeat(span) =>
-						Ok((
-							{ ..io_updated_m, pending_pcm: io_updated_m.pending_pcm.append(span), last_pcm_at: at },
-							overflow_mask,
-						))
-				}
+				m
 			}
+			(io_regs, overflow_mask) =
+				IoRegs.apply_timer_result(before_fifo.bus.io_regs, at, new_timers_rgs, masks)?
+
+			Ok(({ ..before_fifo, bus: { ..before_fifo.bus, io_regs }, now: at }, overflow_mask))
 		}
 	}
 }
@@ -1277,16 +1276,14 @@ note_prefetch_turned_off = |cur_f, before, after| {
 collect_pcm_until : Machine, U64 -> Machine
 collect_pcm_until = |m, at| {
 	sound_rgs = m.bus.io_regs.sound
-	match SoundRegs.direct_pcm_span(sound_rgs, m.last_pcm_at, at) {
-		None => { ..m, last_pcm_at: at }
-		Repeat(x) =>
-			{ ..m, last_pcm_at: at, pending_pcm: m.pending_pcm.append(x) }
-	}
+	(sound, pending_pcm) =
+		SoundRegs.collect_pcm_between(sound_rgs, m.last_pcm_at, at, m.pending_pcm)
+	{ ..m, bus: { ..m.bus, io_regs: { ..m.bus.io_regs, sound } }, last_pcm_at: at, pending_pcm }
 }
 
 collect_pcm_before_write : Machine, U32, BusTypes.Width -> Machine
 collect_pcm_before_write = |m, addr, width| {
-	if (addr < 0x4000080 or addr > 0x4000089) return m
-	if (!SoundRegs.write_may_change_direct_pcm(addr - 0x4000000, width)) return m
+	if (addr < 0x4000068 or addr > 0x4000089) return m
+	if (!SoundRegs.write_may_change_pcm(addr - 0x4000000, width)) return m
 	collect_pcm_until(m, m.now)
 }
