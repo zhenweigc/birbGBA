@@ -1,9 +1,11 @@
 # An Early Stage GBA emulator, in ROC
 
 ## Goal
-BirbGBA can now run some offcial roms without crashing, however, there is no sound. And I am not very confident on its perf in all scenes.
+BirbGBA can now run a fair number of offcial roms without crashing, and also passes some relatively strict test roms.
 
-Hence, the next step will be removing Errs on UB opcodes, adding sound, and more perf optimization.
+However, I am not very confident on its perf over all ROMs.
+
+Hence, the next step will be removing Errs on UB opcodes, and more perf optimization.
 
 ## Controls
 
@@ -21,7 +23,7 @@ Alt: switch layouts · P: pause/resume · Esc: save and exit.
 
 With the minimal RocRay frontend, birbGBA can run cult-of-GBA BIOS, EmiBIOS and the official BIOS without explicit crashing.
 
-No sound rn though.
+~~No sound rn though.~~ As of now, Only direct sound and PSG2(square wave) are supported. Note that in WSL, due to WSLg bug, sound/video will have sync issue.
 
 BirbGBA passed ArmWrestler test suites, and most of gba-tests' test roms.
 
