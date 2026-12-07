@@ -82,9 +82,10 @@ SoundRegs :: {
 		unboxed_state = Box.unbox(rgs.state)
 		bias = SoundState.get_sound_bias(unboxed_state)
 		timing = SoundClock.pcm_timing_between(from, now, bias)
+		master_on = SoundState.master_enabled(unboxed_state)
+		elapsed_cycles = now - from
 		if timing.frames == 0 {
-			if (!SoundState.psg_needs_clock(unboxed_state)) return (rgs, pending)
-			elapsed_cycles = now - from
+			if (!master_on) return (rgs, pending)
 			return (
 				{ state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box },
 				pending,
@@ -94,7 +95,7 @@ SoundRegs :: {
 
 		if !SoundState.psg_needs_clock(unboxed_state) {
 			return (
-				rgs,
+				if (master_on) { state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box } else rgs,
 				pending.append({ frames: timing.frames, period_cycles: timing.period_cycles, sample: direct }),
 			)
 		}
@@ -102,14 +103,14 @@ SoundRegs :: {
 		var $frame_left = timing.frames - 1
 		var $state = SoundState.advance_psg(unboxed_state, timing.cycles_to_first)
 		mixed_stereo =
-			direct |> SoundMix.mix_stereo(sound2_sample($state))
+			direct |> SoundMix.mix_stereo(psg_sample($state))
 		var $sampled =
 			pending.append({ frames: 1, period_cycles: timing.period_cycles, sample: mixed_stereo })
 
 		while $frame_left > 0 {
 			$state = SoundState.advance_psg($state, timing.period_cycles)
 			sample =
-				direct |> SoundMix.mix_stereo(sound2_sample($state))
+				direct |> SoundMix.mix_stereo(psg_sample($state))
 			$sampled =
 				$sampled.append({ frames: 1, period_cycles: timing.period_cycles, sample })
 			$frame_left = $frame_left - 1
@@ -120,10 +121,11 @@ SoundRegs :: {
 
 	write_may_change_pcm : U32, BusTypes.Width -> Bool
 	write_may_change_pcm = |offset, width| {
-		match offset {
-			0x68 | 0x69 | 0x6C | 0x6D | 0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x88 | 0x89 if width == W8 => True
-			0x68 | 0x6C | 0x80 | 0x82 | 0x84 | 0x88 if width == W16 => True
-			0x68 | 0x6C | 0x80 | 0x84 | 0x88 if width == W32 => True
+		match offset { # 0x61 has no write in effect; 0x66/67/6A/6B/6E/6F are not used
+			0x60 | 0x62 | 0x63 | 0x64 | 0x65 | 0x68 | 0x69 | 0x6C | 0x6D | 0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x88 | 0x89
+			if width == W8 => True
+			0x60 | 0x62 | 0x64 | 0x68 | 0x6C | 0x80 | 0x82 | 0x84 | 0x88 if width == W16 => True
+			0x60 | 0x64 | 0x68 | 0x6C | 0x80 | 0x84 | 0x88 if width == W32 => True
 			_ => False
 		}
 	}
@@ -132,8 +134,8 @@ SoundRegs :: {
 direct_sample : SoundState -> SoundTypes.StereoSample
 direct_sample = |state| SoundState.direct_mix_input(state) |> SoundMix.mix_direct
 
-sound2_sample : SoundState -> SoundTypes.StereoSample
-sound2_sample = |state| SoundState.sound2_mix_input(state) |> SoundMix.mix_sound2
+psg_sample : SoundState -> SoundTypes.StereoSample
+psg_sample = |state| SoundState.psg_mix_input(state) |> SoundMix.mix_psg
 
 read8 : SoundRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32), OutOfBounds])
 read8 = |rgs, addr| {

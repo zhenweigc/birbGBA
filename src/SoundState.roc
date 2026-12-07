@@ -71,6 +71,8 @@ SoundState :: {
 	wave_ram : List(U8),
 	fifo_a : SoundFIFO,
 	fifo_b : SoundFIFO,
+	next_frame_step : U8,
+	cycles_to_frame_tick : U32,
 }.{
 	init : () -> SoundState
 	init = || {
@@ -88,6 +90,8 @@ SoundState :: {
 			wave_ram: List.repeat(0, 32),
 			fifo_a: sound_fifo_init(),
 			fifo_b: sound_fifo_init(),
+			next_frame_step: 0,
+			cycles_to_frame_tick: 32768,
 		}
 	}
 
@@ -107,24 +111,46 @@ SoundState :: {
 		}
 	}
 
-	sound2_mix_input : SoundState -> SoundTypes.Sound2MixInput
-	sound2_mix_input = |state| {
+	psg_mix_input : SoundState -> SoundTypes.PsgMixInput
+	psg_mix_input = |state| {
 		{
-			level: sound2_sample_level(state.sound2, state.sound2state),
+			sound1_level: sound1_sample_level(state.sound1, state.sound1state),
+			sound2_level: sound2_sample_level(state.sound2, state.sound2state),
 			cnt_l: state.sound_cntl,
 			cnt_h: state.sound_cnth,
 			master_on: master_enabled(state),
 		}
 	}
 
+	psg_needs_clock : SoundState -> Bool
+	psg_needs_clock = |state| state.sound1state.enabled or state.sound2state.enabled
+
 	advance_psg : SoundState, U64 -> SoundState
 	advance_psg = |state, elapsed_cycles| {
-		if (!psg_needs_clock(state)) return state # Only PSG2 is implemented rn, so....Its ok to guard like this rn
-		{ ..state, sound2state: sound2_advance_phase(state.sound2, state.sound2state, elapsed_cycles) }
-	}
+		# Master on -> the 8-step PSG clock keeps ticking, regardless PSG1/2 on/off
+		if (elapsed_cycles == 0 or !master_enabled(state)) return state
 
-	psg_needs_clock : SoundState -> Bool
-	psg_needs_clock = |state| state.sound2state.enabled
+		var $left = elapsed_cycles
+		var $cur = state
+		while $left > 0 {
+			until_tick = $cur.cycles_to_frame_tick.to_u64()
+			chunk = $left.min(until_tick) # A sweep at the tick can change frequency/stop PSG1, handle separately
+			$cur = {
+				..$cur,
+				sound1state: sound1_advance_phase($cur.sound1, $cur.sound1state, chunk),
+				sound2state: sound2_advance_phase($cur.sound2, $cur.sound2state, chunk),
+			}
+			$left = $left - chunk
+			if chunk < until_tick {
+				$cur = { ..$cur, cycles_to_frame_tick: (until_tick - chunk).to_u32_wrap() }
+			} else {
+				step = $cur.next_frame_step
+				$cur = psg_frame_tick($cur, step)
+				$cur = { ..$cur, next_frame_step: (step + 1).mod_by(8), cycles_to_frame_tick: 32768 }
+			}
+		}
+		$cur
+	}
 
 	fifo_timer_mask : SoundState -> U8
 	fifo_timer_mask = |state| { # 0b1 -> Timer0 selected; 0b10 -> Timer1; 0b11 -> Both
@@ -137,7 +163,7 @@ SoundState :: {
 	# The two bool is to tell if either fifo needs new vals to be inserted
 	on_timer_overflow : SoundState, U8 -> Try((SoundState, SoundTypes.FifoRequests), [OutOfBounds])
 	on_timer_overflow = |rgs, overflow_mask| {
-		if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+		if master_enabled(rgs) {
 			timer_a = Bits.get_seg_of_u16_certain(rgs.sound_cnth, 10, 1).to_u8_wrap()
 			timer_b = Bits.get_seg_of_u16_certain(rgs.sound_cnth, 14, 1).to_u8_wrap()
 			tick_a = Bits.get_ith_bit_u16_certain(overflow_mask.to_u16(), timer_a)
@@ -173,7 +199,7 @@ SoundState :: {
 			0x62 => Ok(rgs.sound1.sound1_cnth.bitwise_and(0b1111_1111_1100_0000).to_u8_wrap())
 			0x63 => Ok(rgs.sound1.sound1_cnth.shr_wrap(8).to_u8_wrap())
 			0x64 | 0x65 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					raw_16 = rgs.sound1.sound1_cntx.bitwise_and(0b100_0000_0000_0000)
 					if addr.mod_by(2) == 0 {
 						Ok(raw_16.to_u8_wrap())
@@ -186,14 +212,14 @@ SoundState :: {
 			}
 			0x66 | 0x67 => Ok(0)
 			0x68 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound2.sound2_cntl.to_u8_wrap().bitwise_and(0b1100_0000))
 				} else {
 					Ok(0)
 				}
 			}
 			0x69 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound2.sound2_cntl.shr_wrap(8).to_u8_wrap())
 				} else {
 					Ok(0)
@@ -202,7 +228,7 @@ SoundState :: {
 			0x6A | 0x6B => Ok(0)
 			0x6C => Ok(0)
 			0x6D => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound2.sound2_cnth.shr_wrap(8).to_u8_wrap().bitwise_and(0b100_0000))
 				} else {
 					Ok(0)
@@ -210,7 +236,7 @@ SoundState :: {
 			}
 			0x6E | 0x6F => Ok(0)
 			0x70 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cntl.bitwise_and(0b1110_0000).to_u8_wrap())
 				} else {
 					Ok(0)
@@ -219,7 +245,7 @@ SoundState :: {
 			0x71 => Ok(0)
 			0x72 => Ok(0)
 			0x73 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cnth.shr_wrap(8).to_u8_wrap().bitwise_and(0b1110_0000))
 				} else {
 					Ok(0)
@@ -227,7 +253,7 @@ SoundState :: {
 			}
 			0x74 => Ok(0)
 			0x75 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cntx.shr_wrap(8).to_u8_wrap().bitwise_and(0b100_0000))
 				} else {
 					Ok(0)
@@ -236,7 +262,7 @@ SoundState :: {
 			0x76 | 0x77 => Ok(0)
 			0x78 => Ok(0)
 			0x79 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound4.sound4_cntl.shr_wrap(8).to_u8_wrap())
 				} else {
 					Ok(0)
@@ -244,14 +270,14 @@ SoundState :: {
 			}
 			0x7A | 0x7B => Ok(0)
 			0x7C => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound4.sound4_cnth.to_u8_wrap())
 				} else {
 					Ok(0)
 				}
 			}
 			0x7D => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound4.sound4_cnth.shr_wrap(8).to_u8_wrap().bitwise_and(0b100_0000))
 				} else {
 					Ok(0)
@@ -259,7 +285,7 @@ SoundState :: {
 			}
 			0x7E | 0x7F => Ok(0)
 			0x80 | 0x81 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					raw_16 = rgs.sound_cntl.bitwise_and(0b1111_1111_0111_0111)
 					if addr.mod_by(2) == 0 {
 						Ok(raw_16.to_u8_wrap())
@@ -307,7 +333,7 @@ SoundState :: {
 			0x60 => Ok(rgs.sound1.sound1_cntl.bitwise_and(0b111_1111))
 			0x62 => Ok(rgs.sound1.sound1_cnth.bitwise_and(0b1111_1111_1100_0000))
 			0x64 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound1.sound1_cntx.bitwise_and(0b100_0000_0000_0000))
 				} else {
 					Ok(0)
@@ -315,7 +341,7 @@ SoundState :: {
 			}
 			0x66 => Ok(0)
 			0x68 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound2.sound2_cntl.bitwise_and(0b1111_1111_1100_0000))
 				} else {
 					Ok(0)
@@ -323,7 +349,7 @@ SoundState :: {
 			}
 			0x6A => Ok(0)
 			0x6C => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound2.sound2_cnth.bitwise_and(0b10000_00000_00000))
 				} else {
 					Ok(0)
@@ -331,21 +357,21 @@ SoundState :: {
 			}
 			0x6E => Ok(0)
 			0x70 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cntl.bitwise_and(0b1110_0000))
 				} else {
 					Ok(0)
 				}
 			}
 			0x72 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cnth.bitwise_and(0b1110_0000_0000_0000))
 				} else {
 					Ok(0)
 				}
 			}
 			0x74 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound3.sound3_cntx.bitwise_and(0b100_0000_0000_0000))
 				} else {
 					Ok(0)
@@ -353,7 +379,7 @@ SoundState :: {
 			}
 			0x76 => Ok(0)
 			0x78 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound4.sound4_cntl.bitwise_and(0b1111_1111_0000_0000))
 				} else {
 					Ok(0)
@@ -361,7 +387,7 @@ SoundState :: {
 			}
 			0x7A => Ok(0)
 			0x7C => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound4.sound4_cnth.bitwise_and(0b100_0000_1111_1111))
 				} else {
 					Ok(0)
@@ -369,7 +395,7 @@ SoundState :: {
 			}
 			0x7E => Ok(0)
 			0x80 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok(rgs.sound_cntl.bitwise_and(0b1111_1111_0111_0111))
 				} else {
 					Ok(0)
@@ -420,14 +446,14 @@ SoundState :: {
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
 		match addr {
-			0x60 | 0x61 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x60 | 0x61 => if master_enabled(rgs) {
 				old_val = rgs.sound1.sound1_cntl
 				adjusted_val = Bits.replace_byte(old_val, isHi, val)
 				write16(rgs, 0x60, adjusted_val)
 			} else {
 				Ok(rgs)
 			}
-			0x62 | 0x63 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x62 | 0x63 => if master_enabled(rgs) {
 				old_val = rgs.sound1.sound1_cnth
 				adjusted_val = Bits.replace_byte(old_val, isHi, val)
 				if !isHi {
@@ -457,7 +483,7 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x64 | 0x65 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound1.sound1_cntx
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x64, adjusted_val)
@@ -467,7 +493,7 @@ SoundState :: {
 			}
 			0x66 | 0x67 => Ok(rgs)
 			0x68 | 0x69 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound2.sound2_cntl
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					if !isHi {
@@ -499,7 +525,7 @@ SoundState :: {
 			}
 			0x6A | 0x6B => Ok(rgs)
 			0x6C | 0x6D => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound2.sound2_cnth
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x6C, adjusted_val)
@@ -509,7 +535,7 @@ SoundState :: {
 			}
 			0x6E | 0x6F => Ok(rgs)
 			0x70 | 0x71 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound3.sound3_cntl
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x70, adjusted_val)
@@ -518,7 +544,7 @@ SoundState :: {
 				}
 			}
 			0x72 | 0x73 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound3.sound3_cnth
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x72, adjusted_val)
@@ -527,7 +553,7 @@ SoundState :: {
 				}
 			}
 			0x74 | 0x75 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound3.sound3_cntx
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x74, adjusted_val)
@@ -537,7 +563,7 @@ SoundState :: {
 			}
 			0x76 | 0x77 => Ok(rgs)
 			0x78 | 0x79 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound4.sound4_cntl
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x78, adjusted_val)
@@ -547,7 +573,7 @@ SoundState :: {
 			}
 			0x7A | 0x7B => Ok(rgs)
 			0x7C | 0x7D => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					old_val = rgs.sound4.sound4_cnth
 					adjusted_val = Bits.replace_byte(old_val, isHi, val)
 					write16(rgs, 0x7C, adjusted_val)
@@ -583,10 +609,10 @@ SoundState :: {
 				idx = wave_ram_index(rgs, offset)
 				Ok({ ..rgs, wave_ram: rgs.wave_ram.set(idx, val)? })
 			}
-			0xA0 | 0xA1 | 0xA2 | 0xA3 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA0 | 0xA1 | 0xA2 | 0xA3 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_a: sound_fifo_push_byte(rgs.fifo_a, (addr - 0xA0).to_u8_wrap(), val)? })
 			} else Ok(rgs)
-			0xA4 | 0xA5 | 0xA6 | 0xA7 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA4 | 0xA5 | 0xA6 | 0xA7 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_b: sound_fifo_push_byte(rgs.fifo_b, (addr - 0xA4).to_u8_wrap(), val)? })
 			} else Ok(rgs)
 			offset if offset >= 0xA8 and offset < 0xB0 => Ok(rgs)
@@ -597,12 +623,12 @@ SoundState :: {
 	write16 : SoundState, U32, U16 -> Try(SoundState, [UnsupportedIORegOffset(U32), OutOfBounds])
 	write16 = |rgs, addr, val| {
 		match addr {
-			0x60 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x60 => if master_enabled(rgs) {
 				Ok({ ..rgs, sound1: { ..rgs.sound1, sound1_cntl: val.bitwise_and(0b111_1111) } })
 			} else {
 				Ok(rgs)
 			}
-			0x62 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x62 => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound1: {
@@ -623,23 +649,25 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x64 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
-					if Bits.get_ith_bit_u16_certain(val, 15) {
-						new_sound1 = { ..rgs.sound1, sound1_cntx: val.bitwise_and(0b100_0111_1111_1111) }
-						Ok({
-							..rgs,
-							sound1: new_sound1,
-							sound1state: sound1_trigger(new_sound1, rgs.sound1state),
-						})
-					} else {
-						Ok({ ..rgs, sound1: { ..rgs.sound1, sound1_cntx: val.bitwise_and(0b100_0111_1111_1111) } })
-					}
+				if (!master_enabled(rgs)) return Ok(rgs)
+				len_limit_just_enabled = Bits.get_ith_bit_u16_certain(val, 14) and
+					!Bits.get_ith_bit_u16_certain(rgs.sound1.sound1_cntx, 14)
+
+				new_sound1 = { ..rgs.sound1, sound1_cntx: val.bitwise_and(0b100_0111_1111_1111) }
+				after_length = if len_limit_just_enabled and rgs.next_frame_step.is_odd() {
+					sound1_length_tick(new_sound1, rgs.sound1state) # Stolen from mGBA
 				} else {
-					Ok(rgs)
+					rgs.sound1state
 				}
+				sound1state = if Bits.get_ith_bit_u16_certain(val, 15) {
+					sound1_trigger(new_sound1, after_length, rgs.next_frame_step)
+				} else {
+					after_length
+				}
+				Ok({ ..rgs, sound1: new_sound1, sound1state })
 			}
 			0x66 => Ok(rgs)
-			0x68 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x68 => if master_enabled(rgs) {
 				new_sound2reg = { ..rgs.sound2, sound2_cntl: val }
 				Ok({
 					..rgs,
@@ -654,7 +682,7 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x6A => Ok(rgs)
-			0x6C => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x6C => if master_enabled(rgs) {
 				new_sound2 = {
 					..rgs.sound2,
 					sound2_cnth: val.bitwise_and(0b100_0111_1111_1111),
@@ -668,7 +696,7 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x6E => Ok(rgs)
-			0x70 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x70 => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound3: {
@@ -679,7 +707,7 @@ SoundState :: {
 			} else {
 				Ok(rgs)
 			}
-			0x72 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x72 => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound3: {
@@ -690,7 +718,7 @@ SoundState :: {
 			} else {
 				Ok(rgs)
 			}
-			0x74 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x74 => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound3: {
@@ -702,7 +730,7 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x76 => Ok(rgs)
-			0x78 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x78 => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound4: {
@@ -714,7 +742,7 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x7A => Ok(rgs)
-			0x7C => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0x7C => if master_enabled(rgs) {
 				Ok({
 					..rgs,
 					sound4: {
@@ -727,7 +755,7 @@ SoundState :: {
 			}
 			0x7E => Ok(rgs)
 			0x80 => {
-				if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+				if master_enabled(rgs) {
 					Ok({ ..rgs, sound_cntl: val.bitwise_and(0b1111_1111_0111_0111) })
 				} else {
 					Ok(rgs)
@@ -739,10 +767,12 @@ SoundState :: {
 				Ok({ ..rgs, sound_cnth: val.bitwise_and(0b111_0111_0000_1111), fifo_a: new_fifo_a, fifo_b: new_fifo_b })
 			}
 			0x84 => {
+				prev_on = master_enabled(rgs)
 				if Bits.get_ith_bit_u16_certain(val, 7) {
-					Ok({ ..rgs, sound_cntx: rgs.sound_cntx.bitwise_and(0b1111).bitwise_or(0b1000_0000) })
+					next_frame_step = if (!prev_on) 0 else rgs.next_frame_step
+					Ok({ ..rgs, sound_cntx: rgs.sound_cntx.bitwise_and(0b1111).bitwise_or(0b1000_0000), next_frame_step })
 				} else {
-					(new_fifo_a, new_fifo_b) = if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+					(new_fifo_a, new_fifo_b) = if prev_on {
 						(sound_fifo_reset(rgs.fifo_a), sound_fifo_reset(rgs.fifo_b))
 					} else {
 						(rgs.fifo_a, rgs.fifo_b)
@@ -770,10 +800,10 @@ SoundState :: {
 			offset if offset >= 0x90 and offset < 0xA0 and offset.mod_by(2) == 0 => {
 				write8(write8(rgs, offset, val.to_u8_wrap())?, offset + 1, val.shr_wrap(8).to_u8_wrap())
 			}
-			0xA0 | 0xA2 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA0 | 0xA2 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_a: sound_fifo_push_half(rgs.fifo_a, (addr - 0xA0).to_u8_wrap(), val)? })
 			} else Ok(rgs)
-			0xA4 | 0xA6 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA4 | 0xA6 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_b: sound_fifo_push_half(rgs.fifo_b, (addr - 0xA4).to_u8_wrap(), val)? })
 			} else Ok(rgs)
 			0xA8 | 0xAA | 0xAC | 0xAE => Ok(rgs)
@@ -799,15 +829,69 @@ SoundState :: {
 			0x68 => write16(write16(rgs, 0x68, lo)?, 0x6A, 0)
 			0x6C => write16(write16(rgs, 0x6C, lo)?, 0x6E, 0)
 			offset if offset >= 0x90 and offset < 0xA0 and offset.mod_by(4) == 0 => write16(write16(rgs, offset, lo)?, offset + 2, hi)
-			0xA0 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA0 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_a: sound_fifo_push_word(rgs.fifo_a, val)? })
 			} else Ok(rgs)
-			0xA4 => if Bits.get_ith_bit_u16_certain(rgs.sound_cntx, 7) {
+			0xA4 => if master_enabled(rgs) {
 				Ok({ ..rgs, fifo_b: sound_fifo_push_word(rgs.fifo_b, val)? })
 			} else Ok(rgs)
 			0xA8 | 0xAC => Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
+	}
+}
+
+square_step_cycles : U16 -> U32 # https://problemkaputt.de/gbatek-gba-sound-channel-1-tone-sweep.htm
+square_step_cycles = |freq_reg| { # Say we want 256hz sound, then 16777216/(256 * 8) = 8192 cycle per sound step
+	freq = Bits.get_seg_of_u16_certain(freq_reg, 0, 11).to_u32()
+	16 * (2048 - freq)
+}
+
+square_advance_phase : U16, U32, U8, U64 -> { frequency_timer : U32, duty_position : U8 }
+square_advance_phase = |freq_reg, frequency_timer, duty_position, elapsed_cycles| {
+	if elapsed_cycles < frequency_timer.to_u64() {
+		return { frequency_timer: frequency_timer - elapsed_cycles.to_u32_wrap(), duty_position }
+	}
+	step_cycles = square_step_cycles(freq_reg).to_u64()
+	remaining = if frequency_timer == 0 {
+		step_cycles
+	} else {
+		frequency_timer.to_u64()
+	}
+	if (elapsed_cycles < remaining) return { frequency_timer: (remaining - elapsed_cycles).to_u32_wrap(), duty_position }
+
+	extra = elapsed_cycles - remaining
+	steps = 1 + extra // step_cycles
+	new_duty_position = (duty_position.to_u64() + steps).mod_by(8).to_u8_wrap()
+	new_frequency_timer = (step_cycles - extra.mod_by(step_cycles)).to_u32_wrap()
+	{ frequency_timer: new_frequency_timer, duty_position: new_duty_position }
+}
+
+square_duty_high : U8, U8 -> Bool
+square_duty_high = |duty_cycle, duty_position| {
+	# Directly stolen for audio.c of mGBA; _squareChannelDuty
+	match duty_cycle {
+		0 => duty_position == 7
+		1 => duty_position == 0 or duty_position == 7
+		2 => duty_position == 0 or duty_position >= 5
+		_ => duty_position > 0 and duty_position < 7
+	}
+}
+
+psg_frame_tick : SoundState, U8 -> SoundState
+psg_frame_tick = |state, frame_step| {
+	sound1state_length_ticked =
+		if (frame_step.is_even()) sound1_length_tick(state.sound1, state.sound1state) else state.sound1state
+	match frame_step {
+		2 | 6 => {
+			(sound1, sound1state) = sound1_sweep_tick(state.sound1, sound1state_length_ticked)
+			{ ..state, sound1, sound1state }
+		}
+		7 => {
+			sound1state = sound1_envelope_tick(state.sound1, sound1state_length_ticked)
+			{ ..state, sound1state }
+		}
+		_ => { ..state, sound1state: sound1state_length_ticked }
 	}
 }
 
@@ -831,8 +915,8 @@ sound1_state_init = || {
 	}
 }
 
-sound1_trigger : Sound1Reg, Sound1State -> Sound1State
-sound1_trigger = |reg, state| {
+sound1_trigger : Sound1Reg, Sound1State, U8 -> Sound1State
+sound1_trigger = |reg, state, next_frame_step| {
 	cur_vol = Bits.get_seg_of_u16_certain(reg.sound1_cnth, 12, 4).to_u8_wrap()
 	envelope_period = Bits.get_seg_of_u16_certain(reg.sound1_cnth, 8, 3).to_u8_wrap()
 	envelope_increase = Bits.get_ith_bit_u16_certain(reg.sound1_cnth, 11)
@@ -847,7 +931,8 @@ sound1_trigger = |reg, state| {
 			(envelops != 0 and sweep_shift != 0 and (sweep_decrease or
 				(new_sweep_shadow.shr_wrap(sweep_shift) + new_sweep_shadow) <= 2047)),
 		length_counter: if state.length_counter == 0 {
-			64
+			length_enabled = Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14)
+			if (length_enabled and next_frame_step.is_odd()) 63 else 64
 		} else {
 			state.length_counter
 		},
@@ -858,26 +943,96 @@ sound1_trigger = |reg, state| {
 		envelope_timer: envelope_period,
 		sweep_shadow: new_sweep_shadow,
 		sweep_timer: if (sweep_period == 0) 8 else sweep_period, # Stolen from mGBA
-		sweep_enabled: sweep_period != 0 or sweep_shift != 0,
+		sweep_enabled: sweep_period != 0 or sweep_shift != 0, # shr&sweep_period = 0 -> PSG1 is essentially a PSG2
 		sweep_negate_used: (envelops != 0 and sweep_shift != 0 and sweep_decrease),
 	}
 }
 
-square_step_cycles : U16 -> U32 # https://problemkaputt.de/gbatek-gba-sound-channel-1-tone-sweep.htm
-square_step_cycles = |freq_reg| { # Say we want 256hz sound, then 16777216/(256 * 8) = 8192 cycle per sound step
-	freq = Bits.get_seg_of_u16_certain(freq_reg, 0, 11).to_u32()
-	16 * (2048 - freq)
+# https://problemkaputt.de/gbatek-gba-sound-channel-1-tone-sweep.htm
+sound1_sweep_tick : Sound1Reg, Sound1State -> (Sound1Reg, Sound1State)
+sound1_sweep_tick = |reg, state| {
+	if (!state.sweep_enabled) return (reg, state)
+
+	sweep_timer = state.sweep_timer - 1
+	if (sweep_timer > 0) return (reg, { ..state, sweep_timer })
+
+	reload_period = Bits.get_seg_of_u16_certain(reg.sound1_cntl, 4, 3).to_u8_wrap() # Reload this back to sweep_timer
+	# sweep time 0 disables frequency updates; mGBA reloads the timer to 8
+	if (reload_period == 0) return (reg, { ..state, sweep_timer: 8 })
+
+	isPlus = !Bits.get_ith_bit_u16_certain(reg.sound1_cntl, 3)
+	shr = Bits.get_seg_of_u16_certain(reg.sound1_cntl, 0, 3).to_u8_wrap()
+	delta = state.sweep_shadow.shr_wrap(shr)
+	candidate_freq = # No point of wraping as sweep_shadow is only 11 bits when written back, << U16;
+		if (isPlus) state.sweep_shadow + delta else state.sweep_shadow - delta # minus value is at most sweep_shadow
+	# 11 bit freq overflow -> PGS1 disabled, both mGBA & NBA do that, do not write candidate freq in
+	if (candidate_freq > 0b111_1111_1111) return (reg, { ..state, enabled: False, sweep_timer: reload_period })
+
+	sweep_negate_used = state.sweep_negate_used or !isPlus
+	if shr == 0 { # shr == 0 -> no sweep, but sweep_timer should recount
+		return (reg, { ..state, sweep_timer: reload_period, sweep_negate_used })
+	}
+
+	sound1_cntx = Bits.replace_masked_u16(reg.sound1_cntx, 0b111_1111_1111, candidate_freq)
+
+	# https://gbdev.io/pandocs/Audio_details.html#pulse-channel-with-sweep-ch1
+	# Seems like this pre-check is succeeded from GB, at least mGBA has this check as well
+	nxt_candidate_freq = candidate_freq + candidate_freq.shr_wrap(shr)
+	nxt_of = isPlus and nxt_candidate_freq > 0b111_1111_1111
+	(
+		{ ..reg, sound1_cntx: sound1_cntx },
+		{
+			..state,
+			sweep_timer: reload_period,
+			sweep_shadow: candidate_freq,
+			enabled: state.enabled and !nxt_of,
+			sweep_negate_used,
+		},
+	)
 }
 
-square_duty_high : U8, U8 -> Bool
-square_duty_high = |duty_cycle, duty_position| {
-	# Directly stolen for audio.c of mGBA; _squareChannelDuty
-	match duty_cycle {
-		0 => duty_position == 7
-		1 => duty_position == 0 or duty_position == 7
-		2 => duty_position == 0 or duty_position >= 5
-		_ => duty_position > 0 and duty_position < 7
+sound1_advance_phase : Sound1Reg, Sound1State, U64 -> Sound1State
+sound1_advance_phase = |reg, state, elapsed_cycles| {
+	if (elapsed_cycles == 0 or !state.enabled) return state
+	{ frequency_timer, duty_position } =
+		square_advance_phase(reg.sound1_cntx, state.frequency_timer, state.duty_position, elapsed_cycles)
+	{ ..state, frequency_timer, duty_position }
+}
+
+sound1_sample_level : Sound1Reg, Sound1State -> U8
+sound1_sample_level = |reg, state| {
+	if (!state.enabled) return 0
+
+	duty_cycle = Bits.get_seg_of_u16_certain(reg.sound1_cnth, 6, 2).to_u8_wrap()
+	if (square_duty_high(duty_cycle, state.duty_position)) state.current_volume else 0
+}
+
+sound1_length_tick : Sound1Reg, Sound1State -> Sound1State
+sound1_length_tick = |reg, state| {
+	if (!Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14) or state.length_counter == 0) return state
+	length_counter = state.length_counter - 1
+	{ ..state, length_counter, enabled: state.enabled and length_counter != 0 }
+}
+
+sound1_envelope_tick : Sound1Reg, Sound1State -> Sound1State
+sound1_envelope_tick = |reg, state| {
+	if (!state.enabled or !state.envelope_running) return state
+
+	envelope_period = Bits.get_seg_of_u16_certain(reg.sound1_cnth, 8, 3).to_u8_wrap()
+	if (envelope_period == 0) return { ..state, envelope_running: False }
+
+	if state.envelope_timer > 1 {
+		return { ..state, envelope_timer: state.envelope_timer - 1 }
 	}
+
+	isIncrease = Bits.get_ith_bit_u16_certain(reg.sound1_cnth, 11)
+	limit = if (isIncrease) 15 else 0
+	if (state.current_volume == limit) return { ..state, envelope_running: False }
+
+	current_volume =
+		if (isIncrease) state.current_volume + 1 else state.current_volume - 1
+
+	{ ..state, current_volume, envelope_running: current_volume != limit, envelope_timer: envelope_period }
 }
 
 sound2_init : () -> Sound2Reg
@@ -918,20 +1073,10 @@ sound2_trigger = |reg, state| {
 # What will the PSG2 look like?
 sound2_advance_phase : Sound2Reg, Sound2State, U64 -> Sound2State
 sound2_advance_phase = |reg, state, elapsed_cycles| {
-	if (elapsed_cycles == 0) return state
-	step_cycles = square_step_cycles(reg.sound2_cnth).to_u64()
-	remaining = if state.frequency_timer == 0 {
-		step_cycles
-	} else {
-		state.frequency_timer.to_u64()
-	}
-	if (elapsed_cycles < remaining) return { ..state, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
-
-	extra = elapsed_cycles - remaining
-	steps = 1 + extra // step_cycles
-	new_duty_position = (state.duty_position.to_u64() + steps).mod_by(8).to_u8_wrap()
-	new_frequency_timer = (step_cycles - extra.mod_by(step_cycles)).to_u32_wrap()
-	{ ..state, frequency_timer: new_frequency_timer, duty_position: new_duty_position }
+	if (elapsed_cycles == 0 or !state.enabled) return state
+	{ frequency_timer, duty_position } =
+		square_advance_phase(reg.sound2_cnth, state.frequency_timer, state.duty_position, elapsed_cycles)
+	{ ..state, frequency_timer, duty_position }
 }
 
 sound2_sample_level : Sound2Reg, Sound2State -> U8

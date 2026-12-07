@@ -26,12 +26,21 @@ SoundMix :: {}.{
 		{ left, right }
 	}
 
-	mix_sound2 : SoundTypes.Sound2MixInput -> SoundTypes.StereoSample
-	mix_sound2 = |psg2_in| {
-		if (!psg2_in.master_on) return { left: 0, right: 0 }
-		route_sound2(psg2_in.level, psg2_in.cnt_l)
-			|> apply_psg_volume(psg2_in.cnt_l)
-			|> apply_psg_ratio(psg2_in.cnt_h)
+	mix_psg : SoundTypes.PsgMixInput -> SoundTypes.StereoSample
+	mix_psg = |psg_in| {
+		if (!psg_in.master_on) return { left: 0, right: 0 }
+		route1 = route_sound1(psg_in.sound1_level, psg_in.cnt_l)
+		route2 = route_sound2(psg_in.sound2_level, psg_in.cnt_l)
+		mix_stereo(route1, route2)
+			|> apply_psg_volume(psg_in.cnt_l)
+			|> apply_psg_ratio(psg_in.cnt_h)
+	}
+
+	route_sound1 : U8, U16 -> SoundTypes.StereoSample
+	route_sound1 = |level, sound_cnt_l| {
+		left = if ((Bits.get_ith_bit_u16_certain(sound_cnt_l, 12))) level.to_i16() else 0
+		right = if (Bits.get_ith_bit_u16_certain(sound_cnt_l, 8)) level.to_i16() else 0
+		{ left, right }
 	}
 
 	route_sound2 : U8, U16 -> SoundTypes.StereoSample
@@ -40,26 +49,26 @@ SoundMix :: {}.{
 		right = if (Bits.get_ith_bit_u16_certain(sound_cnt_l, 9)) level.to_i16() else 0
 		{ left, right }
 	}
+}
 
-	apply_psg_volume : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
-	apply_psg_volume = |routed, sound_cnt_l| {
-		left = Bits.get_seg_of_u16_certain(sound_cnt_l, 4, 3).to_u8_wrap().to_i16()
-			|> I16.plus_wrap(1)
-			|> I16.times_wrap(routed.left)
-		right = Bits.get_seg_of_u16_certain(sound_cnt_l, 0, 3).to_u8_wrap().to_i16()
-			|> I16.plus_wrap(1)
-			|> I16.times_wrap(routed.right)
-		{ left, right }
-	}
+apply_psg_volume : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
+apply_psg_volume = |routed, sound_cnt_l| {
+	left = Bits.get_seg_of_u16_certain(sound_cnt_l, 4, 3).to_u8_wrap().to_i16()
+		|> I16.plus_wrap(1)
+		|> I16.times_wrap(routed.left)
+	right = Bits.get_seg_of_u16_certain(sound_cnt_l, 0, 3).to_u8_wrap().to_i16()
+		|> I16.plus_wrap(1)
+		|> I16.times_wrap(routed.right)
+	{ left, right }
+}
 
-	apply_psg_ratio : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
-	apply_psg_ratio = |sample, sound_cnt_h| {
-		(left, right) = match Bits.get_seg_of_u16_certain(sound_cnt_h, 0, 2) {
-			0 => (sample.left // 2, sample.right // 2)
-			1 => return sample
-			2 => (sample.left.times_wrap(2), sample.right.times_wrap(2))
-			_ => (sample.left.times_wrap(4), sample.right.times_wrap(4)) # Banned by the manual, follow mGBA here.
-		}
-		{ left, right }
+apply_psg_ratio : SoundTypes.StereoSample, U16 -> SoundTypes.StereoSample
+apply_psg_ratio = |sample, sound_cnt_h| {
+	(left, right) = match Bits.get_seg_of_u16_certain(sound_cnt_h, 0, 2) {
+		0 => (sample.left // 2, sample.right // 2)
+		1 => return sample
+		2 => (sample.left.times_wrap(2), sample.right.times_wrap(2))
+		_ => (sample.left.times_wrap(4), sample.right.times_wrap(4)) # Banned by the manual, follow mGBA here.
 	}
+	{ left, right }
 }

@@ -401,7 +401,15 @@ walk_memory_execution_state = |before_dma, state| {
 				request.addr,
 				cycles,
 			)
-			io_delay_applied_machine = Machine.advance_to(m, m.now + plan.cycles)?
+			after_wait = Machine.advance_to(m, m.now + plan.cycles)?
+			# sound_cntx(main one, not PSGs') reflects live channel status
+			# So....Length expiry or sweep overflow can stop a channel between writes, changing cntx
+			# Hence, call collect to make sure cntx is up to date
+			io_delay_applied_machine = if request.addr == 0x4000084 {
+				collect_pcm_until(after_wait, after_wait.now)
+			} else {
+				after_wait
+			}
 			cxt = Cpu.data_read_context(
 				request.core,
 				io_delay_applied_machine.cpu.hot.pipeline,
@@ -827,7 +835,12 @@ timed_read = |m, width, addr, req_kind, purpose| {
 	advance_to_with(
 		m,
 		m.now + plan.cycles,
-		|advanced| {
+		|after_wait| {
+			advanced = if addr == 0x4000084 { # Again, sound_cntx should be up to date
+				collect_pcm_until(after_wait, after_wait.now)
+			} else {
+				after_wait
+			}
 			latch = BusSignals.get_bios_latch(advanced.bus.signal)
 			cxt : BusTypes.ReadContext
 			cxt = {
@@ -1283,7 +1296,7 @@ collect_pcm_until = |m, at| {
 
 collect_pcm_before_write : Machine, U32, BusTypes.Width -> Machine
 collect_pcm_before_write = |m, addr, width| {
-	if (addr < 0x4000068 or addr > 0x4000089) return m
+	if (addr < 0x4000060 or addr > 0x4000089) return m
 	if (!SoundRegs.write_may_change_pcm(addr - 0x4000000, width)) return m
 	collect_pcm_until(m, m.now)
 }
