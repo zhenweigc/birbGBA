@@ -1184,10 +1184,7 @@ arm_psr_transfer_msr_execute = |op, c| {
 			final_mask = U32.bitwise_and(byte_mask, 0xF00000FF)
 			cpu_setSPSR(
 				c,
-				U32.bitwise_or(
-					U32.bitwise_and(old_spsr, U32.bitwise_not(final_mask)),
-					U32.bitwise_and(operand, final_mask),
-				),
+				Bits.replace_masked_u32(old_spsr, final_mask, operand),
 			)
 		} else {
 			mode = cpsr_getMode(c.cpsr)?
@@ -1201,7 +1198,7 @@ arm_psr_transfer_msr_execute = |op, c| {
 					old_cpsr = c.cpsr
 					Ok({
 						..c,
-						cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)),
+						cpsr: Bits.replace_masked_u32(old_cpsr, mask, operand),
 					})
 				}
 			} else {
@@ -1209,7 +1206,7 @@ arm_psr_transfer_msr_execute = |op, c| {
 				old_cpsr = c.cpsr
 				Ok({
 					..c,
-					cpsr: U32.bitwise_or(U32.bitwise_and(old_cpsr, U32.bitwise_not(mask)), U32.bitwise_and(operand, mask)),
+					cpsr: Bits.replace_masked_u32(old_cpsr, mask, operand),
 				})
 			}
 		}

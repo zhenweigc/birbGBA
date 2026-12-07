@@ -985,9 +985,7 @@ resolve_read16 = |val, device_mask, open_bus, shift| {
 		None => Err(MissingOpenBus)
 		Value(bus) => {
 			half = bus.shr_wrap(shift).to_u16_wrap()
-			bus_bits = half.bitwise_and(device_mask.bitwise_not())
-			device_bits = val.bitwise_and(device_mask)
-			Ok(device_bits.bitwise_or(bus_bits))
+			Ok(Bits.replace_masked_u16(half, device_mask, val))
 		}
 	}
 }
@@ -997,10 +995,6 @@ resolve_read32 = |val, device_mask, open_bus| {
 	if (device_mask == U32.highest) return Ok(val)
 	match open_bus {
 		None => Err(MissingOpenBus)
-		Value(bus) => {
-			device_bits = val.bitwise_and(device_mask)
-			bus_bits = bus.bitwise_and(device_mask.bitwise_not())
-			Ok(device_bits.bitwise_or(bus_bits))
-		}
+		Value(bus) => Ok(Bits.replace_masked_u32(bus, device_mask, val))
 	}
 }
