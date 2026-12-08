@@ -682,18 +682,23 @@ SoundState :: {
 				Ok(rgs)
 			}
 			0x6A => Ok(rgs)
-			0x6C => if master_enabled(rgs) {
-				new_sound2 = {
-					..rgs.sound2,
-					sound2_cnth: val.bitwise_and(0b100_0111_1111_1111),
-				}
-				if Bits.get_ith_bit_u16_certain(val, 15) {
-					Ok({ ..rgs, sound2: new_sound2, sound2state: sound2_trigger(new_sound2, rgs.sound2state) })
+			0x6C => {
+				if (!master_enabled(rgs)) return Ok(rgs)
+				len_limit_just_enabled = Bits.get_ith_bit_u16_certain(val, 14) and
+					!Bits.get_ith_bit_u16_certain(rgs.sound2.sound2_cnth, 14)
+
+				new_sound2 = { ..rgs.sound2, sound2_cnth: val.bitwise_and(0b100_0111_1111_1111) }
+				after_length = if len_limit_just_enabled and rgs.next_frame_step.is_odd() {
+					sound2_length_tick(new_sound2, rgs.sound2state)
 				} else {
-					Ok({ ..rgs, sound2: new_sound2 })
+					rgs.sound2state
 				}
-			} else {
-				Ok(rgs)
+				sound2state = if Bits.get_ith_bit_u16_certain(val, 15) {
+					sound2_trigger(new_sound2, after_length, rgs.next_frame_step)
+				} else {
+					after_length
+				}
+				Ok({ ..rgs, sound2: new_sound2, sound2state })
 			}
 			0x6E => Ok(rgs)
 			0x70 => if master_enabled(rgs) {
@@ -882,16 +887,23 @@ psg_frame_tick : SoundState, U8 -> SoundState
 psg_frame_tick = |state, frame_step| {
 	sound1state_length_ticked =
 		if (frame_step.is_even()) sound1_length_tick(state.sound1, state.sound1state) else state.sound1state
+	sound2state_length_ticked =
+		if (frame_step.is_even()) sound2_length_tick(state.sound2, state.sound2state) else state.sound2state
 	match frame_step {
 		2 | 6 => {
 			(sound1, sound1state) = sound1_sweep_tick(state.sound1, sound1state_length_ticked)
-			{ ..state, sound1, sound1state }
+			{ ..state, sound1, sound1state, sound2state: sound2state_length_ticked }
 		}
 		7 => {
 			sound1state = sound1_envelope_tick(state.sound1, sound1state_length_ticked)
-			{ ..state, sound1state }
+			sound2state = sound2_envelope_tick(state.sound2, sound2state_length_ticked)
+			{ ..state, sound1state, sound2state }
 		}
-		_ => { ..state, sound1state: sound1state_length_ticked }
+		_ => {
+			..state,
+			sound1state: sound1state_length_ticked,
+			sound2state: sound2state_length_ticked,
+		}
 	}
 }
 
@@ -1052,8 +1064,8 @@ sound2_state_init = || {
 sound2_dac_on : Sound2Reg -> Bool
 sound2_dac_on = |reg| reg.sound2_cntl.bitwise_and(0b1111_1000_0000_0000) != 0
 
-sound2_trigger : Sound2Reg, Sound2State -> Sound2State
-sound2_trigger = |reg, state| {
+sound2_trigger : Sound2Reg, Sound2State, U8 -> Sound2State
+sound2_trigger = |reg, state, next_frame_step| {
 	envelope_period = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 8, 3).to_u8_wrap()
 	envelope_increase = Bits.get_ith_bit_u16_certain(reg.sound2_cntl, 11)
 	cur_vol = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 12, 4).to_u8_wrap()
@@ -1061,7 +1073,12 @@ sound2_trigger = |reg, state| {
 		..state,
 		enabled: sound2_dac_on(reg),
 		current_volume: cur_vol,
-		length_counter: if (state.length_counter == 0) 64 else state.length_counter,
+		length_counter: if state.length_counter == 0 {
+			length_enabled = Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14)
+			if (length_enabled and next_frame_step.is_odd()) 63 else 64
+		} else {
+			state.length_counter
+		},
 		envelope_running: envelope_period != 0
 			and ((cur_vol < 15 and envelope_increase)
 				or (cur_vol > 0 and !envelope_increase)),
@@ -1085,6 +1102,34 @@ sound2_sample_level = |reg, state| {
 
 	duty_cycle = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 6, 2).to_u8_wrap()
 	if (square_duty_high(duty_cycle, state.duty_position)) state.current_volume else 0
+}
+
+sound2_length_tick : Sound2Reg, Sound2State -> Sound2State
+sound2_length_tick = |reg, state| {
+	if (!Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14) or state.length_counter == 0) return state
+	length_counter = state.length_counter - 1
+	{ ..state, length_counter, enabled: state.enabled and length_counter != 0 }
+}
+
+sound2_envelope_tick : Sound2Reg, Sound2State -> Sound2State
+sound2_envelope_tick = |reg, state| {
+	if (!state.enabled or !state.envelope_running) return state
+
+	envelope_period = Bits.get_seg_of_u16_certain(reg.sound2_cntl, 8, 3).to_u8_wrap()
+	if (envelope_period == 0) return { ..state, envelope_running: False }
+
+	if state.envelope_timer > 1 {
+		return { ..state, envelope_timer: state.envelope_timer - 1 }
+	}
+
+	isIncrease = Bits.get_ith_bit_u16_certain(reg.sound2_cntl, 11)
+	limit = if (isIncrease) 15 else 0
+	if (state.current_volume == limit) return { ..state, envelope_running: False }
+
+	current_volume =
+		if (isIncrease) state.current_volume + 1 else state.current_volume - 1
+
+	{ ..state, current_volume, envelope_running: current_volume != limit, envelope_timer: envelope_period }
 }
 
 sound3_init : () -> Sound3Reg
