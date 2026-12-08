@@ -82,10 +82,8 @@ SoundRegs :: {
 		unboxed_state = Box.unbox(rgs.state)
 		bias = SoundState.get_sound_bias(unboxed_state)
 		timing = SoundClock.pcm_timing_between(from, now, bias)
-		master_on = SoundState.master_enabled(unboxed_state)
 		elapsed_cycles = now - from
 		if timing.frames == 0 {
-			if (!master_on) return (rgs, pending)
 			return (
 				{ state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box },
 				pending,
@@ -95,7 +93,7 @@ SoundRegs :: {
 
 		if !SoundState.psg_needs_clock(unboxed_state) {
 			return (
-				if (master_on) { state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box } else rgs,
+				{ state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box },
 				pending.append({ frames: timing.frames, period_cycles: timing.period_cycles, sample: direct }),
 			)
 		}

@@ -128,7 +128,18 @@ SoundState :: {
 	advance_psg : SoundState, U64 -> SoundState
 	advance_psg = |state, elapsed_cycles| {
 		# Master on -> the 8-step PSG clock keeps ticking, regardless PSG1/2 on/off
-		if (elapsed_cycles == 0 or !master_enabled(state)) return state
+		# FYI the 512Hz clock for this stepping DOES tick when master off
+		if (elapsed_cycles == 0) return state
+
+		if !master_enabled(state) {
+			until_tick = state.cycles_to_frame_tick.to_u64()
+			remaining = if elapsed_cycles < until_tick {
+				(until_tick - elapsed_cycles).to_u32_wrap()
+			} else { # 32768 comes from the 512 Hz fixed clock for PSGs
+				32768 - (elapsed_cycles - until_tick).mod_by(32768).to_u32_wrap()
+			} # CPU needs to go this many cyces for it to tick once
+			return { ..state, cycles_to_frame_tick: remaining }
+		}
 
 		var $left = elapsed_cycles
 		var $cur = state
