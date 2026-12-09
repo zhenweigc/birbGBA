@@ -40,6 +40,14 @@ Sound3Reg : {
 	sound3_cntx : U16,
 }
 
+Sound3State : {
+	enabled : Bool,
+	length_counter : U16,
+	frequency_timer : U32,
+	wave_position : U8,
+	current_sample : U8,
+}
+
 Sound4Reg : {
 	sound4_cntl : U16,
 	sound4_cnth : U16,
@@ -1180,6 +1188,23 @@ sound2_envelope_tick = |reg, state| {
 
 sound3_init : () -> Sound3Reg
 sound3_init = || { sound3_cntl: 0, sound3_cnth: 0, sound3_cntx: 0 }
+
+sound3_advance_phase : Sound3Reg, Sound3State, U64 -> Sound3State
+sound3_advance_phase = |_reg, state, elapsed_cycles| {
+	if (elapsed_cycles == 0 or !state.enabled) return state
+	state
+}
+
+sound3_sample_level : Sound3Reg, Sound3State -> U8
+sound3_sample_level = |_reg, state| {
+	if (!state.enabled) return 0
+	255
+}
+
+sound3_length_tick : Sound3Reg, Sound3State -> Sound3State
+sound3_length_tick = |_reg, state| {
+	state
+}
 
 sound4_init : () -> Sound4Reg
 sound4_init = || { sound4_cntl: 0, sound4_cnth: 0 }
