@@ -31,7 +31,9 @@ SoundMix :: {}.{
 		if (!psg_in.master_on) return { left: 0, right: 0 }
 		route1 = route_sound1(psg_in.sound1_level, psg_in.cnt_l)
 		route2 = route_sound2(psg_in.sound2_level, psg_in.cnt_l)
+		route4 = route_sound4(psg_in.sound4_level, psg_in.cnt_l)
 		mix_stereo(route1, route2)
+			|> mix_stereo(route4)
 			|> apply_psg_volume(psg_in.cnt_l)
 			|> apply_psg_ratio(psg_in.cnt_h)
 	}
@@ -47,6 +49,13 @@ SoundMix :: {}.{
 	route_sound2 = |level, sound_cnt_l| {
 		left = if ((Bits.get_ith_bit_u16_certain(sound_cnt_l, 13))) level.to_i16() else 0
 		right = if (Bits.get_ith_bit_u16_certain(sound_cnt_l, 9)) level.to_i16() else 0
+		{ left, right }
+	}
+
+	route_sound4 : U8, U16 -> SoundTypes.StereoSample
+	route_sound4 = |level, sound_cnt_l| {
+		left = if ((Bits.get_ith_bit_u16_certain(sound_cnt_l, 15))) level.to_i16() else 0
+		right = if (Bits.get_ith_bit_u16_certain(sound_cnt_l, 11)) level.to_i16() else 0
 		{ left, right }
 	}
 }

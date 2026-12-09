@@ -1,6 +1,7 @@
 import Bits
 import SoundTypes
 import SoundSquare
+import SoundNoise
 
 Sound1Reg : {
 	sound1_cntl : U16,
@@ -44,6 +45,18 @@ Sound4Reg : {
 	sound4_cnth : U16,
 }
 
+Sound4State : {
+	enabled : Bool,
+	length_counter : U8,
+	envelope : SoundTypes.EnvelopeState,
+	frequency_timer : U32,
+	lfsr : U16,
+	output_high : Bool,
+	# Shutdown PSG4 DAC does clear enable bit
+	# but the last level until the next noise tick
+	held_level : U8,
+}
+
 SoundFIFO :: {
 	buffer : List(U32),
 	read_pos : U8,
@@ -61,6 +74,7 @@ SoundState :: {
 	sound2state : Sound2State,
 	sound3 : Sound3Reg,
 	sound4 : Sound4Reg,
+	sound4state : Sound4State,
 	sound_cntl : U16,
 	sound_cnth : U16,
 	sound_cntx : U16,
@@ -80,6 +94,7 @@ SoundState :: {
 			sound2state: sound2_state_init(),
 			sound3: sound3_init(),
 			sound4: sound4_init(),
+			sound4state: sound4_state_init(),
 			sound_cntl: 0,
 			sound_cnth: 0,
 			sound_cntx: 0,
@@ -113,6 +128,7 @@ SoundState :: {
 		{
 			sound1_level: sound1_sample_level(state.sound1, state.sound1state),
 			sound2_level: sound2_sample_level(state.sound2, state.sound2state),
+			sound4_level: sound4_sample_level(state.sound4state),
 			cnt_l: state.sound_cntl,
 			cnt_h: state.sound_cnth,
 			master_on: master_enabled(state),
@@ -120,7 +136,10 @@ SoundState :: {
 	}
 
 	psg_needs_clock : SoundState -> Bool
-	psg_needs_clock = |state| state.sound1state.enabled or state.sound2state.enabled
+	psg_needs_clock = |state| {
+		state.sound1state.enabled or state.sound2state.enabled
+			or state.sound4state.enabled or state.sound4state.held_level != 0
+	}
 
 	advance_psg : SoundState, U64 -> SoundState
 	advance_psg = |state, elapsed_cycles| {
@@ -147,6 +166,7 @@ SoundState :: {
 				..$cur,
 				sound1state: sound1_advance_phase($cur.sound1, $cur.sound1state, chunk),
 				sound2state: sound2_advance_phase($cur.sound2, $cur.sound2state, chunk),
+				sound4state: sound4_advance_phase($cur.sound4, $cur.sound4state, chunk),
 			}
 			$left = $left - chunk
 			if chunk < until_tick {
@@ -307,7 +327,7 @@ SoundState :: {
 			0x82 => Ok(rgs.sound_cnth.bitwise_and(0b111_0111_0000_1111).to_u8_wrap())
 			0x83 => Ok(rgs.sound_cnth.shr_wrap(8).to_u8_wrap().bitwise_and(0b111_0111))
 			0x84 => Ok(
-				rgs.sound_cntx.bitwise_and(0b1000_1100).to_u8_wrap()
+				rgs.sound_cntx.bitwise_and(0b1000_0100).to_u8_wrap()
 					+ (
 						if rgs.sound1state.enabled {
 							1
@@ -317,6 +337,12 @@ SoundState :: {
 					) + (
 					if rgs.sound2state.enabled {
 						0b10
+					} else {
+						0
+					}
+				) + (
+					if rgs.sound4state.enabled {
+						0b1000
 					} else {
 						0
 					}
@@ -411,7 +437,7 @@ SoundState :: {
 			}
 			0x82 => Ok(rgs.sound_cnth.bitwise_and(0b111_0111_0000_1111))
 			0x84 => Ok(
-				rgs.sound_cntx.bitwise_and(0b1000_1100)
+				rgs.sound_cntx.bitwise_and(0b1000_0100)
 					+ (
 						if rgs.sound1state.enabled {
 							1
@@ -421,6 +447,12 @@ SoundState :: {
 					) + (
 					if rgs.sound2state.enabled {
 						0b10
+					} else {
+						0
+					}
+				) + (
+					if rgs.sound4state.enabled {
+						0b1000
 					} else {
 						0
 					}
@@ -501,35 +533,22 @@ SoundState :: {
 			}
 			0x66 | 0x67 => Ok(rgs)
 			0x68 | 0x69 => {
-				if master_enabled(rgs) {
-					old_val = rgs.sound2.sound2_cntl
-					adjusted_val = Bits.replace_byte(old_val, isHi, val)
-					if !isHi {
-						Ok({
-							..rgs,
-							sound2: { ..rgs.sound2, sound2_cntl: adjusted_val },
-							sound2state: {
-								..rgs.sound2state,
-								length_counter: 64 - Bits.get_seg_of_u8_certain(val, 0, 6).to_u8_wrap(),
-							},
-						})
-					} else {
-						Ok({
-							..rgs,
-							sound2: { ..rgs.sound2, sound2_cntl: adjusted_val },
-							sound2state: {
-								..rgs.sound2state,
-								enabled: if Bits.get_seg_of_u8_certain(val, 3, 5) == 0 {
-									False
-								} else {
-									rgs.sound2state.enabled
-								},
-							},
-						})
+				if (!master_enabled(rgs)) return Ok(rgs)
+				old_val = rgs.sound2.sound2_cntl
+				adjusted_val = Bits.replace_byte(old_val, isHi, val)
+				new_sound2 = { ..rgs.sound2, sound2_cntl: adjusted_val }
+				sound2state = if !isHi {
+					{
+						..rgs.sound2state,
+						length_counter: 64 - Bits.get_seg_of_u8_certain(val, 0, 6).to_u8_wrap(),
 					}
 				} else {
-					Ok(rgs)
+					{
+						..rgs.sound2state,
+						enabled: rgs.sound2state.enabled and sound2_dac_on(new_sound2),
+					}
 				}
+				Ok({ ..rgs, sound2: new_sound2, sound2state })
 			}
 			0x6A | 0x6B => Ok(rgs)
 			0x6C | 0x6D => {
@@ -571,13 +590,28 @@ SoundState :: {
 			}
 			0x76 | 0x77 => Ok(rgs)
 			0x78 | 0x79 => {
-				if master_enabled(rgs) {
-					old_val = rgs.sound4.sound4_cntl
-					adjusted_val = Bits.replace_byte(old_val, isHi, val)
-					write16(rgs, 0x78, adjusted_val)
+				if (!master_enabled(rgs)) return Ok(rgs)
+				old_val = rgs.sound4.sound4_cntl
+				adjusted_val = Bits.replace_byte(old_val, isHi, val)
+				new_sound4 =
+					{ ..rgs.sound4, sound4_cntl: adjusted_val.bitwise_and(U16.bitwise_not(0b1100_0000)) }
+				sound4state = if !isHi {
+					{
+						..rgs.sound4state,
+						length_counter: 64 - Bits.get_seg_of_u8_certain(val, 0, 6).to_u8_wrap(),
+					}
 				} else {
-					Ok(rgs)
+					{
+						..rgs.sound4state,
+						enabled: rgs.sound4state.enabled and sound4_dac_on(new_sound4),
+						held_level: if rgs.sound4state.enabled and !sound4_dac_on(new_sound4) {
+							sound4_sample_level(rgs.sound4state)
+						} else {
+							rgs.sound4state.held_level
+						},
+					}
 				}
+				Ok({ ..rgs, sound4: new_sound4, sound4state })
 			}
 			0x7A | 0x7B => Ok(rgs)
 			0x7C | 0x7D => {
@@ -744,27 +778,43 @@ SoundState :: {
 			}
 			0x76 => Ok(rgs)
 			0x78 => if master_enabled(rgs) {
+				new_sound4reg = { ..rgs.sound4, sound4_cntl: val.bitwise_and(U16.bitwise_not(0b1100_0000)) }
+
 				Ok({
 					..rgs,
-					sound4: {
-						..rgs.sound4,
-						sound4_cntl: val.bitwise_and(0b1111_1111_0011_1111),
+					sound4: new_sound4reg,
+					sound4state: {
+						..rgs.sound4state,
+						length_counter: 64 - Bits.get_seg_of_u16_certain(val, 0, 6).to_u8_wrap(),
+						enabled: rgs.sound4state.enabled and sound4_dac_on(new_sound4reg),
+						held_level: if rgs.sound4state.enabled and !sound4_dac_on(new_sound4reg) {
+							sound4_sample_level(rgs.sound4state)
+						} else {
+							rgs.sound4state.held_level
+						},
 					},
 				})
 			} else {
 				Ok(rgs)
 			}
 			0x7A => Ok(rgs)
-			0x7C => if master_enabled(rgs) {
-				Ok({
-					..rgs,
-					sound4: {
-						..rgs.sound4,
-						sound4_cnth: val.bitwise_and(0b100_0000_1111_1111),
-					},
-				})
-			} else {
-				Ok(rgs)
+			0x7C => {
+				if (!master_enabled(rgs)) return Ok(rgs)
+				len_limit_just_enabled = Bits.get_ith_bit_u16_certain(val, 14) and
+					!Bits.get_ith_bit_u16_certain(rgs.sound4.sound4_cnth, 14)
+
+				new_sound4 = { ..rgs.sound4, sound4_cnth: val.bitwise_and(0b100_0000_1111_1111) }
+				after_length = if len_limit_just_enabled and rgs.next_frame_step.is_odd() {
+					sound4_length_tick(new_sound4, rgs.sound4state)
+				} else {
+					rgs.sound4state
+				}
+				sound4state = if Bits.get_ith_bit_u16_certain(val, 15) {
+					sound4_trigger(new_sound4, after_length, rgs.next_frame_step)
+				} else {
+					after_length
+				}
+				Ok({ ..rgs, sound4: new_sound4, sound4state })
 			}
 			0x7E => Ok(rgs)
 			0x80 => {
@@ -802,6 +852,7 @@ SoundState :: {
 						sound2state: sound2_state_init(),
 						sound3: sound3_init(),
 						sound4: sound4_init(),
+						sound4state: sound4_state_init(),
 						fifo_a: new_fifo_a,
 						fifo_b: new_fifo_b,
 					})
@@ -861,20 +912,24 @@ psg_frame_tick = |state, frame_step| {
 		if (frame_step.is_even()) sound1_length_tick(state.sound1, state.sound1state) else state.sound1state
 	sound2state_length_ticked =
 		if (frame_step.is_even()) sound2_length_tick(state.sound2, state.sound2state) else state.sound2state
+	sound4state_length_ticked =
+		if (frame_step.is_even()) sound4_length_tick(state.sound4, state.sound4state) else state.sound4state
 	match frame_step {
 		2 | 6 => {
 			(sound1, sound1state) = sound1_sweep_tick(state.sound1, sound1state_length_ticked)
-			{ ..state, sound1, sound1state, sound2state: sound2state_length_ticked }
+			{ ..state, sound1, sound1state, sound2state: sound2state_length_ticked, sound4state: sound4state_length_ticked }
 		}
 		7 => {
 			sound1state = sound1_envelope_tick(state.sound1, sound1state_length_ticked)
 			sound2state = sound2_envelope_tick(state.sound2, sound2state_length_ticked)
-			{ ..state, sound1state, sound2state }
+			sound4state = sound4_envelope_tick(state.sound4, sound4state_length_ticked)
+			{ ..state, sound1state, sound2state, sound4state }
 		}
 		_ => {
 			..state,
 			sound1state: sound1state_length_ticked,
 			sound2state: sound2state_length_ticked,
+			sound4state: sound4state_length_ticked,
 		}
 	}
 }
@@ -884,6 +939,15 @@ length_tick = |length_limit_on, cur_ctr| {
 	if (!length_limit_on or cur_ctr == 0) return { length_counter: cur_ctr, expired: False }
 	length_counter = cur_ctr - 1
 	{ length_counter, expired: length_limit_on and length_counter == 0 }
+}
+
+envelope_init : () -> SoundTypes.EnvelopeState
+envelope_init = || {
+	{
+		current_volume: 0,
+		envelope_timer: 0,
+		envelope_running: False,
+	}
 }
 
 envelope_tick : U16, SoundTypes.EnvelopeState -> SoundTypes.EnvelopeState
@@ -929,11 +993,7 @@ sound1_state_init = || {
 	{
 		enabled: False,
 		length_counter: 0,
-		envelope: {
-			current_volume: 0,
-			envelope_timer: 0,
-			envelope_running: False,
-		},
+		envelope: envelope_init(),
 		frequency_timer: 0,
 		duty_position: 0,
 		sweep_shadow: 0,
@@ -1056,11 +1116,7 @@ sound2_state_init : () -> Sound2State
 sound2_state_init = || {
 	enabled: False,
 	length_counter: 0,
-	envelope: {
-		current_volume: 0,
-		envelope_timer: 0,
-		envelope_running: False,
-	},
+	envelope: envelope_init(),
 	frequency_timer: 0,
 	duty_position: 0,
 }
@@ -1127,6 +1183,89 @@ sound3_init = || { sound3_cntl: 0, sound3_cnth: 0, sound3_cntx: 0 }
 
 sound4_init : () -> Sound4Reg
 sound4_init = || { sound4_cntl: 0, sound4_cnth: 0 }
+
+sound4_dac_on : Sound4Reg -> Bool
+sound4_dac_on = |reg| reg.sound4_cntl.bitwise_and(0b1111_1000_0000_0000) != 0
+
+sound4_trigger : Sound4Reg, Sound4State, U8 -> Sound4State
+sound4_trigger = |reg, state, next_frame_step| {
+	envelope = envelope_trigger(reg.sound4_cntl)
+	dac_on = sound4_dac_on(reg)
+	frequency_timer =
+		if (dac_on) SoundNoise.noise_step_cycles(reg.sound4_cnth) else state.frequency_timer
+	{
+		..state,
+		enabled: dac_on,
+		held_level: if (dac_on) 0 else state.held_level, # on -> residue should go
+		lfsr: 0,
+		frequency_timer,
+		length_counter: if state.length_counter == 0 {
+			length_enabled = Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14)
+			if (length_enabled and next_frame_step.is_odd()) 63 else 64
+		} else {
+			state.length_counter
+		},
+		envelope,
+	}
+}
+
+sound4_state_init : () -> Sound4State
+sound4_state_init = || {
+	enabled: False,
+	length_counter: 0,
+	envelope: envelope_init(),
+	frequency_timer: 0,
+	lfsr: 0,
+	output_high: False,
+	held_level: 0,
+}
+
+sound4_advance_phase : Sound4Reg, Sound4State, U64 -> Sound4State
+sound4_advance_phase = |reg, state, elapsed_cycles| {
+	if (elapsed_cycles == 0) return state
+
+	if !state.enabled {
+		if (state.held_level == 0) return state
+
+		remaining = state.frequency_timer.to_u64()
+		if elapsed_cycles >= remaining {
+			return { ..state, frequency_timer: 0, held_level: 0 }
+		}
+
+		return { ..state, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
+	}
+
+	{ frequency_timer, lfsr, output_high } =
+		SoundNoise.noise_advance_phase(
+			reg.sound4_cnth,
+			state.frequency_timer,
+			state.lfsr,
+			state.output_high,
+			elapsed_cycles,
+		)
+	{ ..state, frequency_timer, lfsr, output_high }
+}
+
+sound4_length_tick : Sound4Reg, Sound4State -> Sound4State
+sound4_length_tick = |reg, state| {
+	{ length_counter, expired } =
+		length_tick(Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14), state.length_counter)
+	{ ..state, length_counter, enabled: state.enabled and !expired }
+}
+
+sound4_sample_level : Sound4State -> U8
+sound4_sample_level = |state| {
+	if (!state.enabled) return state.held_level
+	if (state.output_high) state.envelope.current_volume else 0
+}
+
+sound4_envelope_tick : Sound4Reg, Sound4State -> Sound4State
+sound4_envelope_tick = |reg, state| {
+	if (!state.enabled) return state
+
+	envelope = envelope_tick(reg.sound4_cntl, state.envelope)
+	{ ..state, envelope }
+}
 
 sound_fifo_init : () -> SoundFIFO
 sound_fifo_init = || {
