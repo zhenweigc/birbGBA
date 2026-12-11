@@ -138,6 +138,7 @@ SoundState :: {
 		{
 			sound1_level: sound1_sample_level(state.sound1, state.sound1state),
 			sound2_level: sound2_sample_level(state.sound2, state.sound2state),
+			sound3_level: sound3_sample_level(state.sound3, state.sound3state),
 			sound4_level: sound4_sample_level(state.sound4state),
 			cnt_l: state.sound_cntl,
 			cnt_h: state.sound_cnth,
@@ -147,7 +148,7 @@ SoundState :: {
 
 	psg_needs_clock : SoundState -> Bool
 	psg_needs_clock = |state| {
-		state.sound1state.enabled or state.sound2state.enabled
+		state.sound1state.enabled or state.sound2state.enabled or state.sound3state.enabled
 			or state.sound4state.enabled or state.sound4state.held_level != 0
 	}
 
@@ -176,6 +177,7 @@ SoundState :: {
 				..$cur,
 				sound1state: sound1_advance_phase($cur.sound1, $cur.sound1state, chunk),
 				sound2state: sound2_advance_phase($cur.sound2, $cur.sound2state, chunk),
+				sound3state: sound3_advance_phase($cur.sound3, $cur.sound3state, chunk, $cur.wave_ram),
 				sound4state: sound4_advance_phase($cur.sound4, $cur.sound4state, chunk),
 			}
 			$left = $left - chunk
@@ -949,12 +951,21 @@ psg_frame_tick = |state, frame_step| {
 		if (frame_step.is_even()) sound1_length_tick(state.sound1, state.sound1state) else state.sound1state
 	sound2state_length_ticked =
 		if (frame_step.is_even()) sound2_length_tick(state.sound2, state.sound2state) else state.sound2state
+	sound3state_length_ticked =
+		if (frame_step.is_even()) sound3_length_tick(state.sound3, state.sound3state) else state.sound3state
 	sound4state_length_ticked =
 		if (frame_step.is_even()) sound4_length_tick(state.sound4, state.sound4state) else state.sound4state
 	match frame_step {
 		2 | 6 => {
 			(sound1, sound1state) = sound1_sweep_tick(state.sound1, sound1state_length_ticked)
-			{ ..state, sound1, sound1state, sound2state: sound2state_length_ticked, sound4state: sound4state_length_ticked }
+			{
+				..state,
+				sound1,
+				sound1state,
+				sound2state: sound2state_length_ticked,
+				sound3state: sound3state_length_ticked,
+				sound4state: sound4state_length_ticked,
+			}
 		}
 		7 => {
 			sound1state = sound1_envelope_tick(state.sound1, sound1state_length_ticked)
@@ -966,13 +977,14 @@ psg_frame_tick = |state, frame_step| {
 			..state,
 			sound1state: sound1state_length_ticked,
 			sound2state: sound2state_length_ticked,
+			sound3state: sound3state_length_ticked,
 			sound4state: sound4state_length_ticked,
 		}
 	}
 }
 
-length_tick : Bool, U8 -> { length_counter : U8, expired : Bool }
-length_tick = |length_limit_on, cur_ctr| {
+length_tick_u8 : Bool, U8 -> { length_counter : U8, expired : Bool } # This thing is U8 only
+length_tick_u8 = |length_limit_on, cur_ctr| { # PSG3 cannot really use it
 	if (!length_limit_on or cur_ctr == 0) return { length_counter: cur_ctr, expired: False }
 	length_counter = cur_ctr - 1
 	{ length_counter, expired: length_limit_on and length_counter == 0 }
@@ -1134,7 +1146,7 @@ sound1_sample_level = |reg, state| {
 sound1_length_tick : Sound1Reg, Sound1State -> Sound1State
 sound1_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick(Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14), state.length_counter)
+		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
@@ -1203,7 +1215,7 @@ sound2_sample_level = |reg, state| {
 sound2_length_tick : Sound2Reg, Sound2State -> Sound2State
 sound2_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick(Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14), state.length_counter)
+		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
@@ -1242,24 +1254,71 @@ sound3_trigger = |reg, state, next_frame_step| {
 		} else {
 			state.length_counter
 		},
+		wave_position: if (dac_on) 0 else state.wave_position,
 	}
 }
 
-sound3_advance_phase : Sound3Reg, Sound3State, U64 -> Sound3State
-sound3_advance_phase = |_reg, state, elapsed_cycles| {
+sound3_advance_phase : Sound3Reg, Sound3State, U64, List(U8) -> Sound3State
+sound3_advance_phase = |reg, state, elapsed_cycles, wave_ram| {
 	if (elapsed_cycles == 0 or !state.enabled) return state
-	state
+	frequency_timer = state.frequency_timer
+	if elapsed_cycles < frequency_timer.to_u64() {
+		return { ..state, frequency_timer: frequency_timer - elapsed_cycles.to_u32_wrap() }
+	}
+
+	freq = Bits.get_seg_of_u16_certain(reg.sound3_cntx, 0, 11)
+
+	step_cycles = 8 * (2048 - freq).to_u64()
+	remaining = if frequency_timer == 0 {
+		step_cycles
+	} else {
+		frequency_timer.to_u64()
+	}
+	if (elapsed_cycles < remaining) return { ..state, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
+
+	extra = elapsed_cycles - remaining
+	steps = 1 + extra // step_cycles
+	pos = (state.wave_position.to_u64() + steps - 1).mod_by(32)
+	bank_for_psg3 = Bits.get_seg_of_u16_certain(reg.sound3_cntl, 6, 1).to_u64()
+	byte_index = 16 * bank_for_psg3 + pos // 2
+	sampled_byte = wave_ram.get(byte_index) ?? crash "Invalid wave RAM idx for PSG3"
+	sampled_quad_bits =
+		if (pos.is_odd()) sampled_byte.bitwise_and(0b1111) else sampled_byte.shr_wrap(4)
+
+	{
+		..state,
+		current_sample: sampled_quad_bits,
+		wave_position: (pos + 1).mod_by(32).to_u8_wrap(),
+		frequency_timer: (step_cycles - extra.mod_by(step_cycles)).to_u32_wrap(),
+	}
 }
 
 sound3_sample_level : Sound3Reg, Sound3State -> U8
-sound3_sample_level = |_reg, state| {
+sound3_sample_level = |reg, state| {
 	if (!state.enabled) return 0
-	255
+	sample = state.current_sample
+	if (Bits.get_ith_bit_u16_certain(reg.sound3_cnth, 15)) return sample * 3 // 4
+	match Bits.get_seg_of_u16_certain(reg.sound3_cnth, 13, 2) {
+		0b00 => 0
+		0b01 => sample
+		0b10 => sample.shr_wrap(1)
+		_ => sample.shr_wrap(2)
+	}
 }
 
 sound3_length_tick : Sound3Reg, Sound3State -> Sound3State
-sound3_length_tick = |_reg, state| {
-	state
+sound3_length_tick = |reg, state| {
+	length_limit_on = Bits.get_ith_bit_u16_certain(reg.sound3_cntx, 14)
+	{ length_counter, expired } = {
+		if !length_limit_on or state.length_counter == 0 {
+			{ length_counter: state.length_counter, expired: False }
+		} else {
+			nxt_len_ctr = state.length_counter - 1
+			{ length_counter: nxt_len_ctr, expired: length_limit_on and nxt_len_ctr == 0 }
+		}
+	}
+
+	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
 sound4_init : () -> Sound4Reg
@@ -1330,7 +1389,7 @@ sound4_advance_phase = |reg, state, elapsed_cycles| {
 sound4_length_tick : Sound4Reg, Sound4State -> Sound4State
 sound4_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick(Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14), state.length_counter)
+		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 

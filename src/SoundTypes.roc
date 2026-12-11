@@ -3,6 +3,7 @@ SoundTypes :: {}.{
 	PsgMixInput : {
 		sound1_level : U8,
 		sound2_level : U8,
+		sound3_level : U8,
 		sound4_level : U8,
 		cnt_l : U16,
 		cnt_h : U16,

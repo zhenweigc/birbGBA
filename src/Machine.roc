@@ -1296,7 +1296,7 @@ collect_pcm_until = |m, at| {
 
 collect_pcm_before_write : Machine, U32, BusTypes.Width -> Machine
 collect_pcm_before_write = |m, addr, width| {
-	if (addr < 0x4000060 or addr > 0x4000089) return m
+	if (addr < 0x4000060 or addr > 0x400009F) return m
 	if (!SoundRegs.write_may_change_pcm(addr - 0x4000000, width)) return m
 	collect_pcm_until(m, m.now)
 }
