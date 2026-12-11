@@ -13,4 +13,6 @@ SoundTypes :: {}.{
 	FifoRequests : { fifo_a : Bool, fifo_b : Bool }
 	PcmSpan : { frames : U64, period_cycles : U64, sample : StereoSample }
 	EnvelopeState : { current_volume : U8, envelope_timer : U8, envelope_running : Bool }
+	NoisePhase : { frequency_timer : U32, lfsr : U16, output_high : Bool }
+	WavePhase : { frequency_timer : U32, wave_position : U8, current_sample : U8 }
 }
