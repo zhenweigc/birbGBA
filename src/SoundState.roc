@@ -983,11 +983,16 @@ psg_frame_tick = |state, frame_step| {
 	}
 }
 
-length_tick_u8 : Bool, U8 -> { length_counter : U8, expired : Bool } # This thing is U8 only
-length_tick_u8 = |length_limit_on, cur_ctr| { # PSG3 cannot really use it
+length_tick : Bool, ctr -> { length_counter : ctr, expired : Bool }
+	where [
+		ctr.is_eq : ctr, ctr -> Bool,
+		ctr.minus : ctr, ctr -> ctr,
+		ctr.from_numeral : Numeral -> Try(ctr, [InvalidNumeral(Str)]),
+	]
+length_tick = |length_limit_on, cur_ctr| {
 	if (!length_limit_on or cur_ctr == 0) return { length_counter: cur_ctr, expired: False }
 	length_counter = cur_ctr - 1
-	{ length_counter, expired: length_limit_on and length_counter == 0 }
+	{ length_counter, expired: length_counter == 0 }
 }
 
 envelope_init : () -> SoundTypes.EnvelopeState
@@ -1146,7 +1151,7 @@ sound1_sample_level = |reg, state| {
 sound1_length_tick : Sound1Reg, Sound1State -> Sound1State
 sound1_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14), state.length_counter)
+		length_tick(Bits.get_ith_bit_u16_certain(reg.sound1_cntx, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
@@ -1215,7 +1220,7 @@ sound2_sample_level = |reg, state| {
 sound2_length_tick : Sound2Reg, Sound2State -> Sound2State
 sound2_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14), state.length_counter)
+		length_tick(Bits.get_ith_bit_u16_certain(reg.sound2_cnth, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
@@ -1308,16 +1313,8 @@ sound3_sample_level = |reg, state| {
 
 sound3_length_tick : Sound3Reg, Sound3State -> Sound3State
 sound3_length_tick = |reg, state| {
-	length_limit_on = Bits.get_ith_bit_u16_certain(reg.sound3_cntx, 14)
-	{ length_counter, expired } = {
-		if !length_limit_on or state.length_counter == 0 {
-			{ length_counter: state.length_counter, expired: False }
-		} else {
-			nxt_len_ctr = state.length_counter - 1
-			{ length_counter: nxt_len_ctr, expired: length_limit_on and nxt_len_ctr == 0 }
-		}
-	}
-
+	{ length_counter, expired } =
+		length_tick(Bits.get_ith_bit_u16_certain(reg.sound3_cntx, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
@@ -1389,7 +1386,7 @@ sound4_advance_phase = |reg, state, elapsed_cycles| {
 sound4_length_tick : Sound4Reg, Sound4State -> Sound4State
 sound4_length_tick = |reg, state| {
 	{ length_counter, expired } =
-		length_tick_u8(Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14), state.length_counter)
+		length_tick(Bits.get_ith_bit_u16_certain(reg.sound4_cnth, 14), state.length_counter)
 	{ ..state, length_counter, enabled: state.enabled and !expired }
 }
 
