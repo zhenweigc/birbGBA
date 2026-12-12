@@ -614,40 +614,23 @@ arm_data_processing_operand2 = |i, c| {
 
 arm_data_processing_decode : U32 -> ALUOpCode
 arm_data_processing_decode = |i| {
-	# ctrl cv template: 0b0000000_1111_000000000000000000000
-	# 0b0000000_????_000000000000000000000
-	if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0000_000000000000000000000) {
-		AND
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0001_000000000000000000000) {
-		EOR
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0010_000000000000000000000) {
-		SUB
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0011_000000000000000000000) {
-		RSB
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0100_000000000000000000000) {
-		ADD
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0101_000000000000000000000) {
-		ADC
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0110_000000000000000000000) {
-		SBC
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_0111_000000000000000000000) {
-		RSC
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1000_000000000000000000000) {
-		TST
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1001_000000000000000000000) {
-		TEQ
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1010_000000000000000000000) {
-		CMP
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1011_000000000000000000000) {
-		CMN
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1100_000000000000000000000) {
-		ORR
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1101_000000000000000000000) {
-		MOV
-	} else if Bits.bits_match_32(i, 0b0000000_1111_000000000000000000000, 0b0000000_1110_000000000000000000000) {
-		BIC
-	} else {
-		MVN
+	match Bits.get_seg_of_u32_certain(i, 21, 4) {
+		0b0000 => AND
+		0b0001 => EOR
+		0b0010 => SUB
+		0b0011 => RSB
+		0b0100 => ADD
+		0b0101 => ADC
+		0b0110 => SBC
+		0b0111 => RSC
+		0b1000 => TST
+		0b1001 => TEQ
+		0b1010 => CMP
+		0b1011 => CMN
+		0b1100 => ORR
+		0b1101 => MOV
+		0b1110 => BIC
+		_ => MVN
 	}
 }
 
@@ -1152,12 +1135,10 @@ arm_psr_transfer_field_mask = |op| {
 
 arm_psr_transfer_msr_byte_mask : U8 -> U32
 arm_psr_transfer_msr_byte_mask = |mask| {
-	one_to_FF = |res, m, k| if m == 0 {
-		res
-	} else {
-		one_to_FF(res + U32.shl_wrap(255, k) * U8.to_u32(U8.mod_by(m, 2)), m // 2, k + 8)
-	}
-	one_to_FF(0, mask, 0)
+	# MIT HAKMEM (1972), Item 167, Richard Schroeppel
+	one_to_FF : U8 -> U32
+	one_to_FF = |m| ((m.to_u32() * (0x204081)).bitwise_and(0x1010101)) * 0xFF
+	one_to_FF(mask)
 }
 
 arm_psr_transfer_msr_execute : U32,
@@ -3238,38 +3219,30 @@ cpsr_setT = |i, b| Bits.set_ith_bit_u32_certain(i, 5, b)
 
 cpsr_getMode : U32 -> Try(Mode, [InvalidMode])
 cpsr_getMode = |j| {
-	i = U32.shr_wrap(U32.shl_wrap(j, 27), 27)
-	if U32.bitwise_xor(i, 16) == 0 {
-		Ok(User)
-	} else if U32.bitwise_xor(i, 17) == 0 {
-		Ok(FIQ)
-	} else if U32.bitwise_xor(i, 18) == 0 {
-		Ok(IRQ)
-	} else if U32.bitwise_xor(i, 19) == 0 {
-		Ok(Sup)
-	} else if U32.bitwise_xor(i, 23) == 0 {
-		Ok(Abort)
-	} else if U32.bitwise_xor(i, 27) == 0 {
-		Ok(Undefined)
-	} else if U32.bitwise_xor(i, 31) == 0 {
-		Ok(Sys)
-	} else {
-		Err(InvalidMode)
+	match j.bitwise_and(0b11111) {
+		0b10000 => Ok(User)
+		0b10001 => Ok(FIQ)
+		0b10010 => Ok(IRQ)
+		0b10011 => Ok(Sup)
+		0b10111 => Ok(Abort)
+		0b11011 => Ok(Undefined)
+		0b11111 => Ok(Sys)
+		_ => Err(InvalidMode)
 	}
 }
 
 cpsr_setMode : Mode, U32 -> U32
 cpsr_setMode = |m, i| {
-	j = U32.shl_wrap(U32.shr_wrap(i, 5), 5)
-	match m {
-		User => U32.bitwise_or(j, 16)
-		FIQ => U32.bitwise_or(j, 17)
-		IRQ => U32.bitwise_or(j, 18)
-		Sup => U32.bitwise_or(j, 19)
-		Abort => U32.bitwise_or(j, 23)
-		Undefined => U32.bitwise_or(j, 27)
-		Sys => U32.bitwise_or(j, 31)
+	code = match m {
+		User => 0b10000
+		FIQ => 0b10001
+		IRQ => 0b10010
+		Sup => 0b10011
+		Abort => 0b10111
+		Undefined => 0b11011
+		Sys => 0b11111
 	}
+	Bits.replace_masked_u32(i, 0b11111, code)
 }
 
 regs_get : GPR, Mode, Regs -> U32
