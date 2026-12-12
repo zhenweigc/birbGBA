@@ -88,7 +88,7 @@ ALUOpCode : [AND, EOR, SUB, RSB, ADD, ADC, SBC, RSC, TST, TEQ, CMP, CMN, ORR, MO
 
 Formats : [Format1, Format2, Format3, Format4, Format5, Format6, Format7, Format8, UndefinedFormat]
 
-ArmPSRTransferOpCode : [MSR, MRS]
+ArmPSRTransfer : [MRS(GPR), MSRRegister(GPR), MSRImmediate]
 
 ArmMultiplyOpCode : [MUL, MLA]
 
@@ -1043,24 +1043,23 @@ arm_data_processing_get_immed_8 = |i| U32.to_u8_wrap(Bits.get_seg_of_u32_certain
 
 arm_data_processing_get_shift_type : U32 -> ShiftType
 arm_data_processing_get_shift_type = |i| {
-	if Bits.bits_match_32(i, 0b1100000, 0) {
-		LSL
-	} else if Bits.bits_match_32(i, 0b1100000, 0b0100000) {
-		LSR
-	} else if Bits.bits_match_32(i, 0b1100000, 0b1000000) {
-		ASR
-	} else {
-		ROR
+	match Bits.get_seg_of_u32_certain(i, 5, 2) {
+		0 => LSL
+		0b1 => LSR
+		0b10 => ASR
+		_ => ROR
 	}
 }
 
 arm_psr_transfer_decode : U32 -> Try(
-	ArmPSRTransferOpCode,
+	ArmPSRTransfer,
 	[
 		UnknownPSRType,
 		PSR_malformed_MSR_immediate,
 		PSR_malformed_MSR_register,
 		PSR_malformed_MRS,
+		UB_PSR_PC_as_dest,
+		UB_PSR_PC_as_source,
 	],
 )
 arm_psr_transfer_decode = |op| {
@@ -1068,19 +1067,25 @@ arm_psr_transfer_decode = |op| {
 		if Bits.get_seg_of_u32_certain(op, 16, 4) != 0xF or Bits.get_seg_of_u32_certain(op, 0, 12) != 0 {
 			Err(PSR_malformed_MRS)
 		} else {
-			Ok(MRS)
+			match get_gpr_12_15(op) {
+				R15 => Err(UB_PSR_PC_as_dest)
+				rd => Ok(MRS(rd))
+			}
 		}
 	} else if Bits.bits_match_32(op, 0b11111_0_11_00000000000000000000, 0b00110_0_10_00000000000000000000) {
 		if Bits.get_seg_of_u32_certain(op, 12, 4) != 0xF {
 			Err(PSR_malformed_MSR_immediate)
 		} else {
-			Ok(MSR) # transfer immediate
+			Ok(MSRImmediate)
 		}
 	} else if Bits.bits_match_32(op, 0b11111_0_11_0000_0000_0000_1111_0000, 0b00010_0_10_0000_0000_0000_0000_0000) {
 		if Bits.get_seg_of_u32_certain(op, 12, 4) != 0xF or Bits.get_seg_of_u32_certain(op, 8, 4) != 0 {
 			Err(PSR_malformed_MSR_register)
 		} else {
-			Ok(MSR) # transfer register contents to PSR
+			match get_gpr_0_3(op) {
+				R15 => Err(UB_PSR_PC_as_source)
+				rm => Ok(MSRRegister(rm))
+			}
 		}
 	} else {
 		Err(UnknownPSRType)
@@ -1090,43 +1095,8 @@ arm_psr_transfer_decode = |op| {
 arm_psr_transfer_uses_spsr : U32 -> Bool
 arm_psr_transfer_uses_spsr = |op| Bits.get_ith_bit_u32_certain(op, 22)
 
-arm_psr_transfer_uses_immediate : U32 -> Bool
-arm_psr_transfer_uses_immediate = |op| Bits.get_ith_bit_u32_certain(op, 25)
-
-arm_psr_transfer_mrs_get_rd : U32 -> Try(GPR, [UB_PSR_PC_as_dest])
-arm_psr_transfer_mrs_get_rd = |op| {
-	match get_gpr_12_15(op) {
-		R15 => Err(UB_PSR_PC_as_dest)
-		x => Ok(x)
-	}
-}
-
 arm_psr_transfer_mrs_value : U32, ARM7TDMI -> Try(U32, [InvalidMode, NoSPSR])
 arm_psr_transfer_mrs_value = |op, c| if (arm_psr_transfer_uses_spsr(op)) cpu_getSPSR(c) else Ok(c.cpsr)
-
-arm_psr_transfer_mrs_execute : U32,
-ARM7TDMI -> Try(
-	ARM7TDMI,
-	[InvalidMode, NoSPSR, UB_PSR_PC_as_dest],
-)
-arm_psr_transfer_mrs_execute = |op, c| {
-	rd = arm_psr_transfer_mrs_get_rd(op)?
-	val = arm_psr_transfer_mrs_value(op, c)?
-	Ok(cpu_setReg(rd, c, val))
-}
-
-arm_psr_transfer_msr_operand : U32, ARM7TDMI -> Try(U32, [UB_PSR_PC_as_source])
-arm_psr_transfer_msr_operand = |op, c| {
-	if arm_psr_transfer_uses_immediate(op) {
-		# Does not care about c_flag
-		Ok(arm_data_processing_operands_immediate(op, Bool.False).val)
-	} else {
-		match get_gpr_0_3(op) {
-			R15 => Err(UB_PSR_PC_as_source)
-			x => Ok(cpu_getReg(x, c))
-		}
-	}
-}
 
 arm_psr_transfer_field_mask : U32 -> U8
 arm_psr_transfer_field_mask = |op| {
@@ -1142,18 +1112,17 @@ arm_psr_transfer_msr_byte_mask = |mask| {
 }
 
 arm_psr_transfer_msr_execute : U32,
+U32,
 ARM7TDMI -> Try(
 	ARM7TDMI,
 	[
 		InvalidMode,
 		NoSPSR,
-		UB_PSR_PC_as_source,
 		UB_PSR_reserved_bits,
 		UB_PSR_non_ARM_state,
 	],
 )
-arm_psr_transfer_msr_execute = |op, c| {
-	operand = arm_psr_transfer_msr_operand(op, c)?
+arm_psr_transfer_msr_execute = |op, operand, c| {
 	if U32.bitwise_and(operand, 0x0FFFFF00) != 0 {
 		Err(UB_PSR_reserved_bits)
 	} else {
@@ -1211,10 +1180,12 @@ ARM7TDMI -> Try(
 	],
 )
 arm_psr_transfer_execute = |op, c| {
-	match arm_psr_transfer_decode(op)? {
-		MSR => arm_psr_transfer_msr_execute(op, c)
-		MRS => arm_psr_transfer_mrs_execute(op, c)
+	operand = match arm_psr_transfer_decode(op)? {
+		MRS(rd) => return Ok(cpu_setReg(rd, c, arm_psr_transfer_mrs_value(op, c)?))
+		MSRRegister(rm) => cpu_getReg(rm, c)
+		MSRImmediate => arm_data_processing_operands_immediate(op, False).val
 	}
+	arm_psr_transfer_msr_execute(op, operand, c)
 }
 
 arm_multiply_decode : U32 -> ArmMultiplyOpCode
