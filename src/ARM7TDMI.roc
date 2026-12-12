@@ -2,7 +2,7 @@ import Bits
 
 GPR : [R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15]
 
-Mode : [FIQ, Sup, Abort, IRQ, Undefined, User, Sys]
+Mode : [FIQ, Sup, Abort, IRQ, Undefined, User, Sys, Invalid]
 
 Regs : {
 	r0 : U32,
@@ -961,7 +961,7 @@ arm_data_processing_calculate = |instruction, c, alu_opc| {
 	data_processing_alu(alu_opc, rn_val, op2, c_flag, v_flag)
 }
 
-arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [InvalidMode, NoSPSR])
+arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [NoSPSR])
 arm_data_processing_execute = |op, c| {
 	alu_op = arm_data_processing_decode(op)
 	res = arm_data_processing_calculate(op, c, alu_op)
@@ -1019,7 +1019,6 @@ arm_data_processing_execute = |op, c| {
 			match cpu_getSPSR(c) {
 				Ok(spsr) => spsr
 				Err(NoSPSR) => normal_cpsr
-				Err(err) => return Err(err)
 			}
 		} else {
 			normal_cpsr
@@ -1095,7 +1094,7 @@ arm_psr_transfer_decode = |op| {
 arm_psr_transfer_uses_spsr : U32 -> Bool
 arm_psr_transfer_uses_spsr = |op| Bits.get_ith_bit_u32_certain(op, 22)
 
-arm_psr_transfer_mrs_value : U32, ARM7TDMI -> Try(U32, [InvalidMode, NoSPSR])
+arm_psr_transfer_mrs_value : U32, ARM7TDMI -> Try(U32, [NoSPSR])
 arm_psr_transfer_mrs_value = |op, c| if (arm_psr_transfer_uses_spsr(op)) cpu_getSPSR(c) else Ok(c.cpsr)
 
 arm_psr_transfer_field_mask : U32 -> U8
@@ -1116,7 +1115,6 @@ U32,
 ARM7TDMI -> Try(
 	ARM7TDMI,
 	[
-		InvalidMode,
 		NoSPSR,
 		UB_PSR_reserved_bits,
 		UB_PSR_non_ARM_state,
@@ -1127,6 +1125,7 @@ arm_psr_transfer_msr_execute = |op, operand, c| {
 		Err(UB_PSR_reserved_bits)
 	} else {
 		# Turns out DDI01001 is wrong
+		# DDI 0100I Table A4-1 omits I and F from the ARMv4T PrivMask
 		# Privileged MSR must not set CPSR.T; SPSR.T is writable.
 		byte_mask = arm_psr_transfer_msr_byte_mask(arm_psr_transfer_field_mask(op))
 		if arm_psr_transfer_uses_spsr(op) {
@@ -1137,18 +1136,18 @@ arm_psr_transfer_msr_execute = |op, operand, c| {
 				Bits.replace_masked_u32(old_spsr, final_mask, operand),
 			)
 		} else {
-			mode = cpsr_getMode(c.cpsr)?
+			mode = cpsr_getMode(c.cpsr)
 			if mode != User {
 				if cpsr_getT(operand) {
 					Err(UB_PSR_non_ARM_state)
 				} else {
 					# Note: DDI 0100I A2-14: reserved CPSR M[4:0] values are UNPREDICTABLE.
-					# Valid ROMs avoid them; malformed writes can make later cpsr_getMode calls fail.
+					# Valid ROMs avoid them; Preserve the raw mode bits and decode them as Invalid
 					mask = U32.bitwise_and(byte_mask, 0xF00000DF)
 					old_cpsr = c.cpsr
 					Ok({
-						..c,
-						cpsr: Bits.replace_masked_u32(old_cpsr, mask, operand),
+						..c, # CPSR always have bit 4 to 1.
+						cpsr: Bits.replace_masked_u32(old_cpsr, mask, operand.bitwise_or(0b10000)),
 					})
 				}
 			} else {
@@ -1167,7 +1166,6 @@ arm_psr_transfer_execute : U32,
 ARM7TDMI -> Try(
 	ARM7TDMI,
 	[
-		InvalidMode,
 		NoSPSR,
 		UB_PSR_PC_as_dest,
 		UB_PSR_PC_as_source,
@@ -1927,7 +1925,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 arm_block_data_transfer_decode : U32 -> ArmBlockDataTransferOpCode
 arm_block_data_transfer_decode = |op| if (Bits.get_ith_bit_u32_certain(op, 20)) LDM else STM
 
-arm_block_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [NoSPSR, InvalidMode])
+arm_block_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [NoSPSR])
 arm_block_data_transfer_execute = |op, c| {
 	sharp_reg = |x| U32.count_one_bits(Bits.get_seg_of_u32_certain(x, 0, 16))
 	no_reg_selected = Bits.bits_match_32(op, 0b1_11111_11111_11111, 0)
@@ -1941,7 +1939,7 @@ arm_block_data_transfer_execute = |op, c| {
 	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
 	u_bit = Bits.get_ith_bit_u32_certain(op, 23)
 	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
-	mode = cpsr_getMode(c.cpsr)?
+	mode = cpsr_getMode(c.cpsr)
 	# PC rn should be fetching next instr, thus +8
 	base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
 	aligned_base = (base // 4) * 4
@@ -2483,7 +2481,6 @@ ARM7TDMI -> Try(
 	Execution_outcome,
 	[
 		WTFisThis,
-		InvalidMode,
 		ImpossibleFormatOpCombination(Thumb_ALUOpCode),
 		UNPREDICTABLE,
 	],
@@ -2740,7 +2737,6 @@ thumb_data_processing_execute = |i, c| {
 	arm_data_processing_execute(arm_opcode, c).map_err(
 		|e| match e {
 			NoSPSR => WTFisThis # Shouldnt happen in thumb cases
-			InvalidMode => InvalidMode
 		},
 	)
 }
@@ -3188,159 +3184,125 @@ cpsr_getT = |i| Bits.get_ith_bit_u32_certain(i, 5)
 cpsr_setT : U32, Bool -> U32
 cpsr_setT = |i, b| Bits.set_ith_bit_u32_certain(i, 5, b)
 
-cpsr_getMode : U32 -> Try(Mode, [InvalidMode])
+cpsr_getMode : U32 -> Mode
 cpsr_getMode = |j| {
 	match j.bitwise_and(0b11111) {
-		0b10000 => Ok(User)
-		0b10001 => Ok(FIQ)
-		0b10010 => Ok(IRQ)
-		0b10011 => Ok(Sup)
-		0b10111 => Ok(Abort)
-		0b11011 => Ok(Undefined)
-		0b11111 => Ok(Sys)
-		_ => Err(InvalidMode)
+		0b10000 => User
+		0b10001 => FIQ
+		0b10010 => IRQ
+		0b10011 => Sup
+		0b10111 => Abort
+		0b11011 => Undefined
+		0b11111 => Sys
+		_ => Invalid
 	}
 }
 
-cpsr_setMode : Mode, U32 -> U32
+cpsr_setMode : [IRQ, Sup, Undefined], U32 -> U32
 cpsr_setMode = |m, i| {
 	code = match m {
-		User => 0b10000
-		FIQ => 0b10001
 		IRQ => 0b10010
 		Sup => 0b10011
-		Abort => 0b10111
 		Undefined => 0b11011
-		Sys => 0b11111
 	}
 	Bits.replace_masked_u32(i, 0b11111, code)
 }
 
 regs_get : GPR, Mode, Regs -> U32
 regs_get = |r, m, regs| {
-	match r {
-		R8 => match m {
-			FIQ => regs.r8_fiq
-			_ => regs.r8
-		}
-		R9 => match m {
-			FIQ => regs.r9_fiq
-			_ => regs.r9
-		}
-		R10 => match m {
-			FIQ => regs.r10_fiq
-			_ => regs.r10
-		}
-		R11 => match m {
-			FIQ => regs.r11_fiq
-			_ => regs.r11
-		}
-		R12 => match m {
-			FIQ => regs.r12_fiq
-			_ => regs.r12
-		}
-		R13 => match m {
-			Sys | User => regs.r13
-			FIQ => regs.r13_fiq
-			Sup => regs.r13_svc
-			Abort => regs.r13_abt
-			IRQ => regs.r13_irq
-			Undefined => regs.r13_und
-		}
-		R14 => match m {
-			Sys | User => regs.r14
-			FIQ => regs.r14_fiq
-			Sup => regs.r14_svc
-			Abort => regs.r14_abt
-			IRQ => regs.r14_irq
-			Undefined => regs.r14_und
-		}
-		R0 => regs.r0
-		R1 => regs.r1
-		R2 => regs.r2
-		R3 => regs.r3
-		R4 => regs.r4
-		R5 => regs.r5
-		R6 => regs.r6
-		R7 => regs.r7
-		R15 => regs.r15
+	match (r, m) {
+		(R0, _) => regs.r0
+		(R1, _) => regs.r1
+		(R2, _) => regs.r2
+		(R3, _) => regs.r3
+		(R4, _) => regs.r4
+		(R5, _) => regs.r5
+		(R6, _) => regs.r6
+		(R7, _) => regs.r7
+		(R15, _) => regs.r15
+
+		(_, Invalid) => 0 # There is no reg backing them up, so just rtn 0
+
+		(R8, FIQ) => regs.r8_fiq
+		(R8, _) => regs.r8
+		(R9, FIQ) => regs.r9_fiq
+		(R9, _) => regs.r9
+		(R10, FIQ) => regs.r10_fiq
+		(R10, _) => regs.r10
+		(R11, FIQ) => regs.r11_fiq
+		(R11, _) => regs.r11
+		(R12, FIQ) => regs.r12_fiq
+		(R12, _) => regs.r12
+
+		(R13, FIQ) => regs.r13_fiq
+		(R13, Sys) | (R13, User) => regs.r13
+		(R13, Sup) => regs.r13_svc
+		(R13, Abort) => regs.r13_abt
+		(R13, IRQ) => regs.r13_irq
+		(R13, Undefined) => regs.r13_und
+		(R14, FIQ) => regs.r14_fiq
+		(R14, Sys) | (R14, User) => regs.r14
+		(R14, Sup) => regs.r14_svc
+		(R14, Abort) => regs.r14_abt
+		(R14, IRQ) => regs.r14_irq
+		(R14, Undefined) => regs.r14_und
 	}
 }
 
 regs_set : GPR, Mode, Regs, U32 -> Regs
 regs_set = |r, m, regs, i| {
+	match (r, m) {
+		(R0, _) => { ..regs, r0: i }
+		(R1, _) => { ..regs, r1: i }
+		(R2, _) => { ..regs, r2: i }
+		(R3, _) => { ..regs, r3: i }
+		(R4, _) => { ..regs, r4: i }
+		(R5, _) => { ..regs, r5: i }
+		(R6, _) => { ..regs, r6: i }
+		(R7, _) => { ..regs, r7: i }
+		(R15, _) => { ..regs, r15: i }
+
+		(_, Invalid) => regs
+
+		(R8, FIQ) => { ..regs, r8_fiq: i }
+		(R8, _) => { ..regs, r8: i }
+		(R9, FIQ) => { ..regs, r9_fiq: i }
+		(R9, _) => { ..regs, r9: i }
+		(R10, FIQ) => { ..regs, r10_fiq: i }
+		(R10, _) => { ..regs, r10: i }
+		(R11, FIQ) => { ..regs, r11_fiq: i }
+		(R11, _) => { ..regs, r11: i }
+		(R12, FIQ) => { ..regs, r12_fiq: i }
+		(R12, _) => { ..regs, r12: i }
+
+		(R13, FIQ) => { ..regs, r13_fiq: i }
+		(R13, Sys) | (R13, User) => { ..regs, r13: i }
+		(R13, Sup) => { ..regs, r13_svc: i }
+		(R13, Abort) => { ..regs, r13_abt: i }
+		(R13, IRQ) => { ..regs, r13_irq: i }
+		(R13, Undefined) => { ..regs, r13_und: i }
+		(R14, FIQ) => { ..regs, r14_fiq: i }
+		(R14, Sys) | (R14, User) => { ..regs, r14: i }
+		(R14, Sup) => { ..regs, r14_svc: i }
+		(R14, Abort) => { ..regs, r14_abt: i }
+		(R14, IRQ) => { ..regs, r14_irq: i }
+		(R14, Undefined) => { ..regs, r14_und: i }
+	}
+}
+
+register_bank : GPR, U32 -> Mode
+register_bank = |r, cpsr| {
 	match r {
-		R8 => match m {
-			FIQ => { ..regs, r8_fiq: i }
-			_ => { ..regs, r8: i }
-		}
-		R9 => match m {
-			FIQ => { ..regs, r9_fiq: i }
-			_ => { ..regs, r9: i }
-		}
-		R10 => match m {
-			FIQ => { ..regs, r10_fiq: i }
-			_ => { ..regs, r10: i }
-		}
-		R11 => match m {
-			FIQ => { ..regs, r11_fiq: i }
-			_ => { ..regs, r11: i }
-		}
-		R12 => match m {
-			FIQ => { ..regs, r12_fiq: i }
-			_ => { ..regs, r12: i }
-		}
-		R13 => match m {
-			Sys | User => { ..regs, r13: i }
-			FIQ => { ..regs, r13_fiq: i }
-			Sup => { ..regs, r13_svc: i }
-			Abort => { ..regs, r13_abt: i }
-			IRQ => { ..regs, r13_irq: i }
-			Undefined => { ..regs, r13_und: i }
-		}
-		R14 => match m {
-			Sys | User => { ..regs, r14: i }
-			FIQ => { ..regs, r14_fiq: i }
-			Sup => { ..regs, r14_svc: i }
-			Abort => { ..regs, r14_abt: i }
-			IRQ => { ..regs, r14_irq: i }
-			Undefined => { ..regs, r14_und: i }
-		}
-		R0 => { ..regs, r0: i }
-		R1 => { ..regs, r1: i }
-		R2 => { ..regs, r2: i }
-		R3 => { ..regs, r3: i }
-		R4 => { ..regs, r4: i }
-		R5 => { ..regs, r5: i }
-		R6 => { ..regs, r6: i }
-		R7 => { ..regs, r7: i }
-		R15 => { ..regs, r15: i }
+		R8 | R9 | R10 | R11 | R12 | R13 | R14 => cpsr_getMode(cpsr)
+		_ => Sys # Other regs does not have diff val upon different mode, rtning Sys is just a placeholder
 	}
 }
 
 cpu_getReg : GPR, ARM7TDMI -> U32
-cpu_getReg = |r, cpu| {
-	mode = match r {
-		R8 | R9 | R10 | R11 | R12 | R13 | R14 => match cpsr_getMode(cpu.cpsr) {
-			Ok(m) => m
-			Err(_) => return 0
-		}
-		_ => Sys # Ignore mode for R0-R7 & R15
-	}
-	regs_get(r, mode, cpu.regs)
-}
+cpu_getReg = |r, cpu| regs_get(r, register_bank(r, cpu.cpsr), cpu.regs)
 
 cpu_setReg : GPR, ARM7TDMI, U32 -> ARM7TDMI
-cpu_setReg = |r, core, i| {
-	mode = match r {
-		R8 | R9 | R10 | R11 | R12 | R13 | R14 => match cpsr_getMode(core.cpsr) {
-			Ok(m) => m
-			Err(_) => return core
-		}
-		_ => Sys
-	}
-	{ ..core, regs: regs_set(r, mode, core.regs, i) }
-}
+cpu_setReg = |r, core, i| { ..core, regs: regs_set(r, register_bank(r, core.cpsr), core.regs, i) }
 
 arm_opcode_parse_cond : U32 -> Conds
 arm_opcode_parse_cond = |i| {
@@ -3365,22 +3327,24 @@ arm_opcode_parse_cond = |i| {
 	}
 }
 
-cpu_getSPSR : ARM7TDMI -> Try(U32, [InvalidMode, NoSPSR])
+cpu_getSPSR : ARM7TDMI -> Try(U32, [NoSPSR])
 cpu_getSPSR = |c| {
-	m = cpsr_getMode(c.cpsr)?
-	match m {
-		FIQ => Ok(c.spsr_fiq)
-		Sup => Ok(c.spsr_svc)
-		Abort => Ok(c.spsr_abt)
-		IRQ => Ok(c.spsr_irq)
-		Undefined => Ok(c.spsr_und)
-		User | Sys => Err(NoSPSR)
-	}
+	m = cpsr_getMode(c.cpsr)
+	raw = match m {
+		FIQ => c.spsr_fiq
+		Sup => c.spsr_svc
+		Abort => c.spsr_abt
+		IRQ => c.spsr_irq
+		Undefined => c.spsr_und
+		User | Sys => return Err(NoSPSR)
+		Invalid => 0
+	} # Directly stolen from NBA: ARM7TDMI.cc#L138-L151
+	Ok(raw.bitwise_or(0b10000)) # "CPSR/SPSR bit4 is forced to one on the ARM7TDMI"
 }
 
-cpu_setSPSR : ARM7TDMI, U32 -> Try(ARM7TDMI, [InvalidMode, NoSPSR])
+cpu_setSPSR : ARM7TDMI, U32 -> Try(ARM7TDMI, [NoSPSR])
 cpu_setSPSR = |c, i| {
-	m = cpsr_getMode(c.cpsr)?
+	m = cpsr_getMode(c.cpsr)
 	match m {
 		FIQ => Ok({ ..c, spsr_fiq: i })
 		Sup => Ok({ ..c, spsr_svc: i })
@@ -3388,6 +3352,7 @@ cpu_setSPSR = |c, i| {
 		IRQ => Ok({ ..c, spsr_irq: i })
 		Undefined => Ok({ ..c, spsr_und: i })
 		User | Sys => Err(NoSPSR)
+		Invalid => Ok(c)
 	}
 }
 
