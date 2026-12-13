@@ -972,18 +972,19 @@ arm_data_processing_execute = |op, c| {
 	if data_processing_writes_rd(alu_op) {
 		match rd {
 			R15 => if s_flag {
+				cur_spsr = cpu_getSPSR(c)?
 				# Rd=PC + S=1 => CPSR loads from SPSR
 				# PC must be aligned then, ARM clears 2 LSBs; Thumb clears 1 LSB.
 				Ok({
 					core: {
 						..{
-							if cpsr_getT(cpu_getSPSR(c)?) {
+							if cpsr_getT(cur_spsr) {
 								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFE))
 							} else {
 								cpu_setReg(rd, c, res.val.bitwise_and(0xFFFFFFFC))
 							}
 						},
-						cpsr: cpu_getSPSR(c)?,
+						cpsr: cur_spsr,
 					},
 					pc_status: PCWritten,
 					remaining_cycles: shift_cycles,
@@ -1290,11 +1291,7 @@ arm_branch_execute = |op, c| {
 		old_PC,
 		U32.plus_wrap(
 			8,
-			if Bits.get_ith_bit_u32_certain(signed_immed_24, 23) {
-				U32.times_wrap(U32.bitwise_or(signed_immed_24, 0b111111_000000000000000000000000), 4)
-			} else {
-				U32.times_wrap(signed_immed_24, 4)
-			},
+			Bits.signed_extend_u32(signed_immed_24, 24).shl_wrap(2),
 		),
 	)
 	if Bits.get_ith_bit_u32_certain(op, 24) {
@@ -1322,80 +1319,88 @@ arm_branch_exchange_execute = |op, c| {
 
 arm_single_data_transfer_execute : U32, ARM7TDMI -> Try(Execution_state, [UNPREDICTABLE])
 arm_single_data_transfer_execute = |op, c| {
-	sdt_offset : [Imm12(U32), Reg(GPR)] -> U32
-	sdt_offset = |given| {
-		match given {
-			Imm12(x) => x
-			Reg(rm) => {
-				pre_shift = if (rm == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rm, c)
-				shift_imm = Bits.get_seg_of_u32_certain(op, 7, 5).to_u8_wrap()
-				data_processing_shift_by_immediate(
-					arm_data_processing_get_shift_type(op),
-					pre_shift,
-					shift_imm,
-					cpsr_getC(c.cpsr),
-				).val
-			}
-		}
-	}
 	i_bit = Bits.get_ith_bit_u32_certain(op, 25)
 	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
 	u_bit = Bits.get_ith_bit_u32_certain(op, 23)
 	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
+	l_bit = Bits.get_ith_bit_u32_certain(op, 20)
 	rd = get_gpr_12_15(op)
 	rn = get_gpr_16_19(op)
-	offset_src = if i_bit {
-		Reg(get_gpr_0_3(op))
+
+	offset = if i_bit {
+		rm = get_gpr_0_3(op)
+		pre_shift = if (rm == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rm, c)
+		shift_imm = Bits.get_seg_of_u32_certain(op, 7, 5).to_u8_wrap()
+		data_processing_shift_by_immediate(
+			arm_data_processing_get_shift_type(op),
+			pre_shift,
+			shift_imm,
+			cpsr_getC(c.cpsr),
+		).val
 	} else {
-		Imm12(Bits.get_seg_of_u32_certain(op, 0, 12))
+		Bits.get_seg_of_u32_certain(op, 0, 12)
 	}
+
+	base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+	adjusted = if (u_bit) U32.plus_wrap(base, offset) else U32.minus_wrap(base, offset)
+	raw_addr = if (p_bit) adjusted else base
+
+	wba = if !w_bit and p_bit {
+		NoWriteBack
+	} else if rn == R15 {
+		return Err(UNPREDICTABLE)
+	} else if l_bit and rd == rn {
+		NoWriteBack
+	} else {
+		WriteBack({ rn: rn, val: adjusted })
+	}
+
 	match arm_single_data_transfer_decode(op) {
 		LDR => {
-			base = if rn == R15 {
-				pc_inc(c.regs.r15, 8)
-			} else {
-				cpu_getReg(rn, c)
-			}
-			offset = sdt_offset(offset_src)
-			adjusted = if u_bit {
-				U32.plus_wrap(base, offset)
-			} else {
-				U32.minus_wrap(base, offset)
-			}
-			raw_addr = if (p_bit) adjusted else base
 			addr_low = raw_addr.to_u8_wrap().bitwise_and(0b11)
 			if (rd == R15 and addr_low != 0) return Err(UNPREDICTABLE)
 			addr = raw_addr.bitwise_and(0xFFFFFFFC)
 			Ok(
 				R({
 					core: c,
-					addr: addr,
+					addr,
 					addr_low,
 					width: W32,
 					continuation: SetRegAndFinish({
 						rd: rd,
 						rot: RotRight(addr_low.times_wrap(8)),
-						wba: if !(w_bit or !(p_bit)) {
-							NoWriteBack
-						} else if rn == R15 {
-							return Err(UNPREDICTABLE)
-						} else if rd == rn {
-							NoWriteBack
-						} else {
-							WriteBack({ rn: rn, val: adjusted })
-						},
+						wba,
 						isThumb: False,
 					}),
 					access_kind: NonSequential,
 				}),
 			)
 		}
-		STR => {
+		LDRT => {
+			if rd == R15 {
+				Err(UNPREDICTABLE)
+			} else {
+				addr = base.bitwise_and(0xFFFFFFFC)
+				addr_low = base.to_u8_wrap().bitwise_and(3)
+				Ok(
+					R({
+						core: c,
+						addr,
+						addr_low,
+						width: W32,
+						continuation: SetRegAndFinish({
+							rd: rd,
+							rot: RotRight(addr_low.times_wrap(8)),
+							wba,
+							isThumb: False,
+						}),
+						access_kind: NonSequential,
+					}),
+				)
+			}
+		}
+		STR | STRT => {
 			rd_val = if (rd == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rd, c)
-			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-			offset = sdt_offset(offset_src)
-			adjusted = if (u_bit) U32.plus_wrap(base, offset) else U32.minus_wrap(base, offset)
-			raw_addr = if (p_bit) adjusted else base
 			addr = raw_addr.bitwise_and(0xFFFFFFFC)
 			Ok(
 				W({
@@ -1405,28 +1410,16 @@ arm_single_data_transfer_execute = |op, c| {
 					width: W32,
 					val: rd_val,
 					continuation: StoreAndFinish({
-						wba: if w_bit or !(p_bit) {
-							if (rn == R15) return Err(UNPREDICTABLE)
-							WriteBack({ rn: rn, val: adjusted })
-						} else {
-							NoWriteBack
-						},
+						wba,
 						isThumb: False,
 					}),
 					access_kind: NonSequential,
 				}),
 			)
 		}
-		STRB => {
+		STRB | STRBT => {
 			rd_val = if (rd == R15) return Err(UNPREDICTABLE) else cpu_getReg(rd, c)
-			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-			offset = sdt_offset(offset_src)
-			adjusted = if u_bit {
-				U32.plus_wrap(base, offset)
-			} else {
-				U32.minus_wrap(base, offset)
-			}
-			addr = if (p_bit) adjusted else base
+			addr = raw_addr
 			Ok(
 				W({
 					core: c,
@@ -1435,37 +1428,18 @@ arm_single_data_transfer_execute = |op, c| {
 					width: W8,
 					val: rd_val,
 					continuation: StoreAndFinish({
-						wba: if w_bit or !(p_bit) {
-							if rn == R15 {
-								return Err(UNPREDICTABLE)
-							} else {
-								WriteBack({ rn: rn, val: adjusted })
-							}
-						} else {
-							NoWriteBack
-						},
+						wba,
 						isThumb: False,
 					}),
 					access_kind: NonSequential,
 				}),
 			)
 		}
-		LDRB => {
+		LDRB | LDRBT => {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if rn == R15 {
-					pc_inc(c.regs.r15, 8)
-				} else {
-					cpu_getReg(rn, c)
-				}
-				offset = sdt_offset(offset_src)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = if (p_bit) adjusted else base
+				addr = raw_addr
 				Ok(
 					R({
 						core: c,
@@ -1475,176 +1449,30 @@ arm_single_data_transfer_execute = |op, c| {
 						continuation: SetRegAndFinish({
 							rd: rd,
 							rot: Identity,
-							wba: if !(w_bit or !(p_bit)) {
-								NoWriteBack
-							} else if rn == R15 {
-								return Err(UNPREDICTABLE)
-							} else if rd == rn {
-								NoWriteBack
-							} else {
-								WriteBack({ rn: rn, val: adjusted })
-							},
+							wba,
 							isThumb: False,
 						}),
 						access_kind: NonSequential,
 					}),
 				)
 			}
-		}
-		LDRT => {
-			if rd == R15 or rn == R15 {
-				Err(UNPREDICTABLE)
-			} else {
-				base = cpu_getReg(rn, c)
-				offset = sdt_offset(offset_src)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = base.bitwise_and(0xFFFFFFFC)
-				Ok(
-					R({
-						core: c,
-						addr: addr,
-						addr_low: base.to_u8_wrap().bitwise_and(3),
-						width: W32,
-						continuation: SetRegAndFinish({
-							rd: rd,
-							rot: RotRight(
-								U8.times_wrap(
-									8,
-									Bits.get_seg_of_u32_certain(base, 0, 2).to_u8_wrap(),
-								),
-							),
-							wba: if (rn == rd) NoWriteBack else WriteBack({ rn: rn, val: adjusted }),
-							isThumb: False,
-						}),
-						access_kind: NonSequential,
-					}),
-				)
-			}
-		}
-		LDRBT => {
-			if rd == R15 or rn == R15 {
-				Err(UNPREDICTABLE)
-			} else {
-				base = cpu_getReg(rn, c)
-				offset = sdt_offset(offset_src)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = base
-				Ok(
-					R({
-						core: c,
-						addr: addr,
-						addr_low: 0,
-						width: W8,
-						continuation: SetRegAndFinish({
-							rd: rd,
-							rot: Identity,
-							wba: if (rd == rn) NoWriteBack else WriteBack({ rn: rn, val: adjusted }),
-							isThumb: False,
-						}),
-						access_kind: NonSequential,
-					}),
-				)
-			}
-		}
-		STRT => {
-			rd_val = if rd == R15 {
-				pc_inc(c.regs.r15, 12)
-			} else {
-				cpu_getReg(rd, c)
-			}
-			base = if rn == R15 {
-				return Err(UNPREDICTABLE)
-			} else {
-				cpu_getReg(rn, c)
-			}
-			offset = sdt_offset(offset_src)
-			adjusted = if u_bit {
-				U32.plus_wrap(base, offset)
-			} else {
-				U32.minus_wrap(base, offset)
-			}
-			Ok(
-				W({
-					core: c,
-					addr: base.bitwise_and(0xFFFFFFFC),
-					addr_low: base.to_u8_wrap().bitwise_and(3),
-					width: W32,
-					val: rd_val,
-					continuation: StoreAndFinish({ wba: WriteBack({ rn: rn, val: adjusted }), isThumb: False }),
-					access_kind: NonSequential,
-				}),
-			)
-		}
-		STRBT => {
-			rd_val = if rd == R15 {
-				return Err(UNPREDICTABLE)
-			} else {
-				cpu_getReg(rd, c)
-			}
-			base = if rn == R15 {
-				return Err(UNPREDICTABLE)
-			} else {
-				cpu_getReg(rn, c)
-			}
-			offset = sdt_offset(offset_src)
-			adjusted = if u_bit {
-				U32.plus_wrap(base, offset)
-			} else {
-				U32.minus_wrap(base, offset)
-			}
-			addr = base
-			Ok(
-				W({
-					core: c,
-					addr: addr,
-					addr_low: 0,
-					width: W8,
-					val: rd_val,
-					continuation: StoreAndFinish({
-						wba: WriteBack({ rn: rn, val: adjusted }),
-						isThumb: False,
-					}),
-					access_kind: NonSequential,
-				}),
-			)
 		}
 	}
 }
 
 arm_single_data_transfer_decode : U32 -> ArmSingleDataTransferOpCode
 arm_single_data_transfer_decode = |op| {
-	if Bits.bits_match_32(op, 0b101_00000_00000_00000_00000, 0b0) {
-		if Bits.bits_match_32(op, 0b10010_00000_00000_00000_00000, 0b10_00000_00000_00000_00000) {
-			STRT
-		} else {
-			STR
-		}
-	} else if Bits.bits_match_32(op, 0b101_00000_00000_00000_00000, 0b001_00000_00000_00000_00000) {
-		if Bits.bits_match_32(op, 0b10010_00000_00000_00000_00000, 0b10_00000_00000_00000_00000) {
-			LDRT
-		} else {
-			LDR
-		}
-	} else if Bits.bits_match_32(op, 0b101_00000_00000_00000_00000, 0b101_00000_00000_00000_00000) {
-		if Bits.bits_match_32(op, 0b10010_00000_00000_00000_00000, 0b10_00000_00000_00000_00000) {
-			LDRBT
-		} else {
-			LDRB
-		}
-	} else {
-		if Bits.bits_match_32(op, 0b10010_00000_00000_00000_00000, 0b10_00000_00000_00000_00000) {
-			STRBT
-		} else {
-			STRB
-		}
+	p_bit = Bits.get_ith_bit_u32_certain(op, 24)
+	w_bit = Bits.get_ith_bit_u32_certain(op, 21)
+	b_bit = Bits.get_ith_bit_u32_certain(op, 22)
+	l_bit = Bits.get_ith_bit_u32_certain(op, 20)
+
+	unprivileged = !p_bit and w_bit
+	match (b_bit, l_bit) {
+		(False, False) => if (unprivileged) STRT else STR
+		(False, True) => if (unprivileged) LDRT else LDR
+		(True, False) => if (unprivileged) STRBT else STRB
+		(True, True) => if (unprivileged) LDRBT else LDRB
 	}
 }
 
@@ -1745,6 +1573,14 @@ arm_halfword_data_transfer_execute = |op, c| {
 		}
 	}
 
+	base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
+	adjusted = if u_bit {
+		U32.plus_wrap(base, offset)
+	} else {
+		U32.minus_wrap(base, offset)
+	}
+	addr = if (p_bit) adjusted else base
+
 	match arm_halfword_data_transfer_decode(op) {
 		UndefinedInstruction => Ok(
 			arm_instructions_settle({
@@ -1753,21 +1589,11 @@ arm_halfword_data_transfer_execute = |op, c| {
 				remaining_cycles: 0,
 			}),
 		)
+		_ if (!p_bit and w_bit) => Err(UNPREDICTABLE)
 		LDRH => {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = if p_bit {
-					adjusted
-				} else {
-					if (w_bit) return Err(UNPREDICTABLE) else base
-				}
 				odd_addr = Bits.get_ith_bit_u32_certain(addr, 0)
 				Ok(
 					R({
@@ -1798,17 +1624,6 @@ arm_halfword_data_transfer_execute = |op, c| {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = if p_bit {
-					adjusted
-				} else {
-					if (w_bit) return Err(UNPREDICTABLE) else base
-				}
 				Ok(
 					R({
 						core: c,
@@ -1838,17 +1653,6 @@ arm_halfword_data_transfer_execute = |op, c| {
 			if rd == R15 {
 				Err(UNPREDICTABLE)
 			} else {
-				base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-				adjusted = if u_bit {
-					U32.plus_wrap(base, offset)
-				} else {
-					U32.minus_wrap(base, offset)
-				}
-				addr = if p_bit {
-					adjusted
-				} else {
-					if (w_bit) return Err(UNPREDICTABLE) else base
-				}
 				odd_addr = Bits.get_ith_bit_u32_certain(addr, 0)
 				Ok(
 					R({
@@ -1881,17 +1685,6 @@ arm_halfword_data_transfer_execute = |op, c| {
 			} else {
 				cpu_getReg(rd, c)
 			}.bitwise_and(0xFFFF)
-			base = if (rn == R15) pc_inc(c.regs.r15, 8) else cpu_getReg(rn, c)
-			adjusted = if u_bit {
-				U32.plus_wrap(base, offset)
-			} else {
-				U32.minus_wrap(base, offset)
-			}
-			addr = if p_bit {
-				adjusted
-			} else {
-				if (w_bit) return Err(UNPREDICTABLE) else base
-			}
 			Ok(
 				W({
 					core: c,
