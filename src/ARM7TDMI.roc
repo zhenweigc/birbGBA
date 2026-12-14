@@ -53,11 +53,11 @@ Conds : [EQ, NE, CS, CC, MI, PL, VS, VC, HI, LS, GE, LT, GT, LE, AL, NV]
 ShiftType : [LSL, LSR, ASR, ROR]
 
 ThumbInstructions : [
-	DataProcessing,
+	DataProcessing(Thumb_ALUOpCode),
 	Branch,
 	SoftwareInterrupt,
 	UndefinedInstruction,
-	LoadStore,
+	LoadStore(Thumb_LoadStoreOpCode),
 	PushPop,
 	LoadStoreMultiple,
 ]
@@ -1873,39 +1873,34 @@ condition_pass = |c, i| {
 
 thumb_instructions_decode : U16 -> Try(ThumbInstructions, [WTFisThis, UNPREDICTABLE])
 thumb_instructions_decode = |i| {
-	is_dp = |op| {
-		tmp = thumb_data_processing_decode(op)
-		tmp.format != UndefinedFormat and tmp.code != NoSuchOp
-	}
-	is_ls = |op| {
-		tmp = thumb_load_store_decode(op)
-		tmp.format != UndefinedFormat and tmp.code != NoSuchOp
-	}
-	if Bits.bits_match_16(i, 0b1111_1111_00000000, 0b1101_1110_00000000) or Bits.bits_match_16(i, 0b11111_00000000000, 0b11101_00000000000) {
-		Ok(UndefinedInstruction)
-	} else if Bits.bits_match_16(i, 0b1111_1111_00000000, 0b1101_1111_00000000) {
-		Ok(SoftwareInterrupt)
-	} else if Bits.bits_match_16(i, 0b11111111_00000000, 0b01000111_00000000)
-		and !Bits.bits_match_16(i, 0b111, 0) {
-		Err(UNPREDICTABLE)
-	} else if Bits.bits_match_16(i, 0b11111111_1_0000_111, 0b01000111_1_0000_000) {
-		Err(UNPREDICTABLE)
-	} else if Bits.bits_match_16(i, 0b11111111_1_0000_111, 0b01000111_0_0000_000) # Reg BLX is not supported by old ARM
-		or Bits.bits_match_16(i, 0b1111_000000000000, 0b1101_000000000000)
-		or Bits.bits_match_16(i, 0b11111_00000000000, 0b11100_00000000000)
-		or Bits.bits_match_16(i, 0b11111_00000000000, 0b11110_00000000000)
-		or Bits.bits_match_16(i, 0b11111_00000000000, 0b11111_00000000000) {
-		Ok(Branch)
-	} else if is_dp(i) {
-		Ok(DataProcessing)
-	} else if is_ls(i) {
-		Ok(LoadStore)
-	} else if Bits.bits_match_16(i, 0b1111_000000000000, 0b1100_000000000000) {
-		Ok(LoadStoreMultiple) # Format 1, LDMIA and STMIA
-	} else if Bits.bits_match_16(i, 0b1111_0_11_000000000, 0b1011_0_10_000000000) {
-		Ok(PushPop)
+	if Bits.get_seg_of_u16_certain(i, 14, 2) == 0b11 {
+		if Bits.bits_match_16(i, 0b11_1111_00000000, 0b01_1110_00000000) or Bits.bits_match_16(i, 0b11_1000_00000000, 0b10_1000_00000000) {
+			Ok(UndefinedInstruction)
+		} else if Bits.bits_match_16(i, 0b11_1111_00000000, 0b01_1111_00000000) {
+			Ok(SoftwareInterrupt)
+		} else if Bits.bits_match_16(i, 0b11_0000_00000000, 0) {
+			Ok(LoadStoreMultiple) # Format 1, LDMIA and STMIA
+		} else {
+			Ok(Branch)
+		}
 	} else {
-		Err(WTFisThis)
+		dp = thumb_data_processing_decode(i)
+		if dp.format != UndefinedFormat and dp.code != NoSuchOp {
+			return Ok(DataProcessing(dp))
+		}
+		ls = thumb_load_store_decode(i)
+		if ls.format != UndefinedFormat and ls.code != NoSuchOp {
+			return Ok(LoadStore(ls))
+		}
+		if Bits.bits_match_16(i, 0b1111_0_11_000000000, 0b1011_0_10_000000000) {
+			Ok(PushPop)
+		} else if Bits.bits_match_16(i, 0b11111111_1_0000_111, 0b01000111_0_0000_000) {
+			Ok(Branch)
+		} else if Bits.bits_match_16(i, 0b11111111_00000000, 0b01000111_00000000) {
+			Err(UNPREDICTABLE) # illegal BX
+		} else {
+			Err(WTFisThis)
+		}
 	}
 }
 
@@ -1929,11 +1924,11 @@ thumb_instructions_execute : U16, ARM7TDMI -> Try(Execution_state, _)
 thumb_instructions_execute = |op, c| {
 	cond = thumb_instructions_decode(op)?
 	match cond {
-		DataProcessing => Ok(thumb_instructions_settle(thumb_data_processing_execute(op, c)?))
+		DataProcessing(dp) => Ok(thumb_instructions_settle(thumb_data_processing_execute(op, c, dp)?))
 		Branch => Ok(thumb_instructions_settle(thumb_branch_execute(op, c)?))
 		SoftwareInterrupt => Ok(thumb_instructions_settle(thumb_software_interrupt_execute(c)))
 		UndefinedInstruction => Ok(thumb_instructions_settle(thumb_undefined_instruction_execute(c)))
-		LoadStore => thumb_load_store_execute(op, c)
+		LoadStore(ls) => thumb_load_store_execute(op, c, ls)
 		LoadStoreMultiple => Ok(thumb_block_data_transfer_execute(op, c))
 		PushPop => Ok(thumb_push_pop_execute(op, c))
 	}
@@ -2193,59 +2188,41 @@ thumb_data_processing_decode = |i| {
 			{ code: ADD, format: Format2 }
 		}
 	} else if Bits.bits_match_16(i, 0b111000_00000_00000, 0b001000_00000_00000) {
-		if Bits.bits_match_16(i, 0b110_00000_00000, 0b000_00000_00000) {
-			{ code: MOV, format: Format3 }
-		} else if Bits.bits_match_16(i, 0b110_00000_00000, 0b010_00000_00000) {
-			{ code: CMP, format: Format3 }
-		} else if Bits.bits_match_16(i, 0b110_00000_00000, 0b100_00000_00000) {
-			{ code: ADD, format: Format3 }
-		} else {
-			{ code: SUB, format: Format3 }
+		code = match Bits.get_seg_of_u16_certain(i, 11, 2) {
+			0 => MOV
+			0b1 => CMP
+			0b10 => ADD
+			_ => SUB
 		}
+		{ code, format: Format3 }
 	} else if Bits.bits_match_16(i, 0b111000_00000_00000, 0) {
-		if Bits.bits_match_16(i, 0b000110_00000_00000, 0) {
-			{ code: LSL, format: Format4 }
-		} else if Bits.bits_match_16(i, 0b000110_00000_00000, 0b010_00000_00000) {
-			{ code: LSR, format: Format4 }
-		} else if Bits.bits_match_16(i, 0b000110_00000_00000, 0b100_00000_00000) {
-			{ code: ASR, format: Format4 }
-		} else {
-			{ code: NoSuchOp, format: Format4 }
+		code = match Bits.get_seg_of_u16_certain(i, 11, 2) {
+			0 => LSL
+			0b1 => LSR
+			0b10 => ASR
+			_ => NoSuchOp
 		}
+		{ code, format: Format4 }
 	} else if Bits.bits_match_16(i, 0b111111_00000_00000, 0b010000_00000_00000) {
-		if Bits.bits_match_16(i, 0b1111_000000, 0b0000_000000) {
-			{ code: AND, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0001_000000) {
-			{ code: EOR, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0010_000000) {
-			{ code: LSL, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0011_000000) {
-			{ code: LSR, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0100_000000) {
-			{ code: ASR, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0101_000000) {
-			{ code: ADC, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0110_000000) {
-			{ code: SBC, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b0111_000000) {
-			{ code: ROR, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1000_000000) {
-			{ code: TST, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1001_000000) {
-			{ code: NEG, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1010_000000) {
-			{ code: CMP, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1011_000000) {
-			{ code: CMN, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1100_000000) {
-			{ code: ORR, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1101_000000) {
-			{ code: MUL, format: Format5 }
-		} else if Bits.bits_match_16(i, 0b1111_000000, 0b1110_000000) {
-			{ code: BIC, format: Format5 }
-		} else {
-			{ code: MVN, format: Format5 }
+		code = match Bits.get_seg_of_u16_certain(i, 6, 4) {
+			0 => AND
+			0b1 => EOR
+			0b10 => LSL
+			0b11 => LSR
+			0b100 => ASR
+			0b101 => ADC
+			0b110 => SBC
+			0b111 => ROR
+			0b1000 => TST
+			0b1001 => NEG
+			0b1010 => CMP
+			0b1011 => CMN
+			0b1100 => ORR
+			0b1101 => MUL
+			0b1110 => BIC
+			_ => MVN
 		}
+		{ code, format: Format5 }
 	} else if Bits.bits_match_16(i, 0b111100_00000_00000, 0b101000_00000_00000) {
 		{ code: ADD, format: Format6 }
 	} else if Bits.bits_match_16(i, 0b11111111_000_00000, 0b10110000_000_00000) {
@@ -2255,22 +2232,21 @@ thumb_data_processing_decode = |i| {
 			{ code: ADD, format: Format7 }
 		}
 	} else if Bits.bits_match_16(i, 0b111111_00000_00000, 0b010001_00000_00000) {
-		if Bits.bits_match_16(i, 0b11_00000000, 0b10_00000000) {
-			{ code: MOV, format: Format8 }
-		} else if Bits.bits_match_16(i, 0b11_00000000, 0b00_00000000) {
-			{ code: ADD, format: Format8 }
-		} else if Bits.bits_match_16(i, 0b11_00000000, 0b01_00000000) {
-			{ code: CMP, format: Format8 }
-		} else {
-			{ code: NoSuchOp, format: Format8 }
+		code = match Bits.get_seg_of_u16_certain(i, 8, 2) {
+			0 => ADD
+			0b1 => CMP
+			0b10 => MOV
+			_ => NoSuchOp
 		}
+		{ code, format: Format8 }
 	} else {
 		{ code: ADD, format: UndefinedFormat }
 	}
 }
 
 thumb_data_processing_execute : U16,
-ARM7TDMI -> Try(
+ARM7TDMI,
+Thumb_ALUOpCode -> Try(
 	Execution_outcome,
 	[
 		WTFisThis,
@@ -2278,8 +2254,7 @@ ARM7TDMI -> Try(
 		UNPREDICTABLE,
 	],
 )
-thumb_data_processing_execute = |i, c| {
-	op = thumb_data_processing_decode(i)
+thumb_data_processing_execute = |i, c, op| {
 	arm_opcode = match op.format {
 		Format1 => {
 			rd = Bits.get_seg_of_u16_certain(i, 0, 3).to_u32()
@@ -2545,19 +2520,13 @@ thumb_load_store_decode = |i| {
 			{ code: STR, format: Format4 }
 		}
 	} else if Bits.bits_match_16(i, 0b111_0000000000000, 0b011_0000000000000) {
-		if Bits.get_ith_bit_u16_certain(i, 12) {
-			if Bits.get_ith_bit_u16_certain(i, 11) {
-				{ code: LDRB, format: Format1 }
-			} else {
-				{ code: STRB, format: Format1 }
-			}
-		} else {
-			if Bits.get_ith_bit_u16_certain(i, 11) {
-				{ code: LDR, format: Format1 }
-			} else {
-				{ code: STR, format: Format1 }
-			}
+		code = match Bits.get_seg_of_u16_certain(i, 11, 2) {
+			0 => STR
+			0b1 => LDR
+			0b10 => STRB
+			_ => LDRB
 		}
+		{ code, format: Format1 }
 	} else if Bits.bits_match_16(i, 0b1111_000000000000, 0b1000_000000000000) {
 		if Bits.get_ith_bit_u16_certain(i, 11) {
 			{ code: LDRH, format: Format1 }
@@ -2565,35 +2534,29 @@ thumb_load_store_decode = |i| {
 			{ code: STRH, format: Format1 }
 		}
 	} else if Bits.bits_match_16(i, 0b1111_000000000000, 0b0101_000000000000) {
-		if Bits.bits_match_16(i, 0b111_000000000, 0b000_000000000) {
-			{ code: STR, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b001_000000000) {
-			{ code: STRH, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b010_000000000) {
-			{ code: STRB, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b011_000000000) {
-			{ code: LDRSB, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b100_000000000) {
-			{ code: LDR, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b101_000000000) {
-			{ code: LDRH, format: Format2 }
-		} else if Bits.bits_match_16(i, 0b111_000000000, 0b110_000000000) {
-			{ code: LDRB, format: Format2 }
-		} else {
-			{ code: LDRSH, format: Format2 }
+		code = match Bits.get_seg_of_u16_certain(i, 9, 3) {
+			0 => STR
+			0b1 => STRH
+			0b10 => STRB
+			0b11 => LDRSB
+			0b100 => LDR
+			0b101 => LDRH
+			0b110 => LDRB
+			_ => LDRSH
 		}
+		{ code, format: Format2 }
 	} else {
 		{ code: NoSuchOp, format: UndefinedFormat }
 	}
 }
 
 thumb_load_store_execute : U16,
-ARM7TDMI -> Try(
+ARM7TDMI,
+Thumb_LoadStoreOpCode -> Try(
 	Execution_state,
 	[WTFisThis, UNPREDICTABLE],
 )
-thumb_load_store_execute = |i, c| {
-	op = thumb_load_store_decode(i)
+thumb_load_store_execute = |i, c, op| {
 	match op.format {
 		Format3 => {
 			Ok(thumb_load_literal_execute(i, c))
