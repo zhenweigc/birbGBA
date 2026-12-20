@@ -565,19 +565,10 @@ DisplayRegs :: {
 	get_mosaic : DisplayRegs -> U16
 	get_mosaic = |rgs| rgs.mosaic
 
-	get_color_effects : DisplayRegs -> { bldcnt : U16, bldalpha : U16, bldy : U16, green_swap : U16 }
+	get_color_effects : DisplayRegs -> PpuTypes.ColorEffects
 	get_color_effects = |rgs| { bldcnt: rgs.bldcnt, bldalpha: rgs.bldalpha, bldy: rgs.bldy, green_swap: rgs.green_swap }
 
-	get_windows : DisplayRegs -> {
-		win0h : U16,
-		win1h : U16,
-		win0v : U16,
-		win1v : U16,
-		winin : U16,
-		winout : U16,
-		win0_y_active : Bool,
-		win1_y_active : Bool,
-	}
+	get_windows : DisplayRegs -> PpuTypes.WindowState
 	get_windows = |rgs| {
 		{
 			win0h: rgs.win0h,
@@ -591,12 +582,7 @@ DisplayRegs :: {
 		}
 	}
 
-	get_text_bgs : DisplayRegs -> {
-		bg0 : PpuTypes.TextBgRegs,
-		bg1 : PpuTypes.TextBgRegs,
-		bg2 : PpuTypes.TextBgRegs,
-		bg3 : PpuTypes.TextBgRegs,
-	}
+	get_text_bgs : DisplayRegs -> PpuTypes.BgRegs
 	get_text_bgs = |rgs| {
 		{
 			bg0: { cnt: rgs.bg0cnt, hofs: rgs.bg0hofs, vofs: rgs.bg0vofs },
@@ -606,7 +592,7 @@ DisplayRegs :: {
 		}
 	}
 
-	get_bg0_text : DisplayRegs -> { cnt : U16, hofs : U16, vofs : U16 }
+	get_bg0_text : DisplayRegs -> PpuTypes.TextBgRegs
 	get_bg0_text = |rgs| { cnt: rgs.bg0cnt, hofs: rgs.bg0hofs, vofs: rgs.bg0vofs }
 
 	get_bg2_affine : DisplayRegs -> {

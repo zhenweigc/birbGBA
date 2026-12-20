@@ -3,11 +3,13 @@ import PpuTypes
 
 Pixel : [Transparent, Color(U16)]
 
+ObjAffineMatrix : { pa : I32, pb : I32, pc : I32, pd : I32 }
+
 PreparedObj := {
 	attr0 : U16,
 	attr1 : U16,
 	attr2 : U16,
-	affine : [None, Matrix({ pa : I32, pb : I32, pc : I32, pd : I32 })],
+	affine : [None, Matrix(ObjAffineMatrix)],
 	width : U64,
 	height : U64,
 }
@@ -39,13 +41,6 @@ empty_mode0_bg_fetch_state = {
 	pixels_left: 0,
 }
 
-BgRegs : {
-	bg0 : PpuTypes.TextBgRegs,
-	bg1 : PpuTypes.TextBgRegs,
-	bg2 : PpuTypes.TextBgRegs,
-	bg3 : PpuTypes.TextBgRegs,
-}
-
 RenderPath : [Backdrop, SingleBg(U64), Composite]
 
 Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
@@ -60,22 +55,13 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	List(U8),
 	List(U8),
 	U64,
-	BgRegs,
+	PpuTypes.BgRegs,
 	AffineParams,
 	AffineParams,
 	List(U8),
-	{
-		win0h : U16,
-		win1h : U16,
-		win0v : U16,
-		win1v : U16,
-		winin : U16,
-		winout : U16,
-		win0_y_active : Bool,
-		win1_y_active : Bool,
-	},
+	PpuTypes.WindowState,
 	U16,
-	{ bldcnt : U16, bldalpha : U16, bldy : U16, green_swap : U16 } -> Try(
+	PpuTypes.ColorEffects -> Try(
 		Ppu,
 		[
 			InvalidScanline(U64),
@@ -395,7 +381,7 @@ mode0_map_fetch_position = |cycle, bg, sample_line| {
 	{ entry_offset: mode0_map_entry_offset(bg.cnt, tile_x, tile_y), pixel_y: y.mod_by(8) }
 }
 
-mode0_begin_tile_row : U16, U16, U64 -> { next_addr : U64, halfwords_left : U8 }
+mode0_begin_tile_row : U16, U16, U64 -> Mode0TileRow
 mode0_begin_tile_row = |bgcnt, entry, pixel_y| {
 	row_start = mode0_tile_row_offset(bgcnt, entry, pixel_y)
 	is_8bpp = Bits.get_ith_bit_u16_certain(bgcnt, 7)
@@ -832,19 +818,7 @@ window_x_contains = |winh, screen_x| {
 	} else False
 }
 
-select_windows_mask : U16,
-{
-	win0h : U16,
-	win1h : U16,
-	win0v : U16,
-	win1v : U16,
-	winin : U16,
-	winout : U16,
-	win0_y_active : Bool,
-	win1_y_active : Bool,
-},
-U64,
-Bool -> U16
+select_windows_mask : U16, PpuTypes.WindowState, U64, Bool -> U16
 select_windows_mask = |dispcnt, windows, screen_x, obj_window| {
 	if Bits.get_seg_of_u16_certain(dispcnt, 13, 3) == 0 {
 		# Effects Obj BG3 ... BG0, 1 -> Layer in the composition of this pixel
@@ -935,11 +909,7 @@ sample_affine_bg = |vram, paletteram, cnt, fixed_x, fixed_y| {
 	}
 }
 
-read_obj_affine : List(U8),
-U64 -> Try(
-	{ pa : I32, pb : I32, pc : I32, pd : I32 },
-	[OutOfBounds],
-)
+read_obj_affine : List(U8), U64 -> Try(ObjAffineMatrix, [OutOfBounds])
 read_obj_affine = |oam, matrix_idx| {
 	two_comp_transform_u16 = |x| if (Bits.get_ith_bit_u16_certain(x, 15)) x.to_i32().minus_wrap(65536) else x.to_i32()
 	if matrix_idx >= 32 {
@@ -1003,7 +973,7 @@ LayerCandidate,
 Bool,
 U16,
 U16,
-{ bldcnt : U16, bldalpha : U16, bldy : U16, green_swap : U16 },
+PpuTypes.ColorEffects,
 Try(U16, [OutOfBounds]) -> Try(
 	U16,
 	[OutOfBounds],
@@ -1084,7 +1054,7 @@ affine_sample_position = |affine, fixed_x, fixed_y, mosaic_on, dx| {
 	}
 }
 
-select_render_path : U16, U16, U16, BgRegs -> RenderPath
+select_render_path : U16, U16, U16, PpuTypes.BgRegs -> RenderPath
 select_render_path = |dispcnt, active_bg_mask, effect_mode, bg_rgs| {
 	if (Bits.get_seg_of_u16_certain(dispcnt, 8, 5) == 0) return Backdrop
 	if effect_mode != 0
