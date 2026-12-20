@@ -1,6 +1,8 @@
 import Bits
 import PpuTypes
 
+Pixel : [Transparent, Color(U16)]
+
 PreparedObj := {
 	attr0 : U16,
 	attr1 : U16,
@@ -11,7 +13,7 @@ PreparedObj := {
 }
 
 LayerCandidate := {
-	pixel : [Transparent, Color(U16)],
+	pixel : Pixel,
 	priority : U16,
 	layer : U8,
 }
@@ -37,6 +39,15 @@ empty_mode0_bg_fetch_state = {
 	pixels_left: 0,
 }
 
+BgRegs : {
+	bg0 : PpuTypes.TextBgRegs,
+	bg1 : PpuTypes.TextBgRegs,
+	bg2 : PpuTypes.TextBgRegs,
+	bg3 : PpuTypes.TextBgRegs,
+}
+
+RenderPath : [Backdrop, SingleBg(U64), Composite]
+
 Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	init : () -> Ppu
 	init = || { framebuffer: List.repeat(0, 240 * 160), bg_vram_latch: 0 }
@@ -49,12 +60,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	List(U8),
 	List(U8),
 	U64,
-	{
-		bg0 : PpuTypes.TextBgRegs,
-		bg1 : PpuTypes.TextBgRegs,
-		bg2 : PpuTypes.TextBgRegs,
-		bg3 : PpuTypes.TextBgRegs,
-	},
+	BgRegs,
 	AffineParams,
 	AffineParams,
 	List(U8),
@@ -84,7 +90,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 		vram,
 		paletteram,
 		row_num,
-		bg_regs,
+		bg_rgs,
 		bg2,
 		bg3,
 		oam,
@@ -117,7 +123,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 					_ => 0
 				}
 				active_bg_mask = Bits.get_seg_of_u16_certain(dispcnt, 8, 4).bitwise_and(valid_bg_mask)
-				bgs = [bg_regs.bg0, bg_regs.bg1, bg_regs.bg2, bg_regs.bg3]
+				bgs = [bg_rgs.bg0, bg_rgs.bg1, bg_rgs.bg2, bg_rgs.bg3]
 				mode0_line = if mode == 0 and active_bg_mask != 0 {
 					# Is it in mode 0 + at least one bg is on?
 					mode0_fetch_scanline(vram, bgs, active_bg_mask, row_num, mosaic, ppu.bg_vram_latch)?
@@ -125,221 +131,187 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 					{ indices: [], latch: ppu.bg_vram_latch } # If no then nothing burger
 				}
 				$bg_latch = mode0_line.latch
-				fast_single_bg = if effect_mode == 0
-					and dispcnt.bitwise_and(0xF000) == 0 {
-					match active_bg_mask {
-						1 => !Bits.get_ith_bit_u16_certain(bg_regs.bg0.cnt, 6)
-						2 => !Bits.get_ith_bit_u16_certain(bg_regs.bg1.cnt, 6)
-						4 => !Bits.get_ith_bit_u16_certain(bg_regs.bg2.cnt, 6)
-						8 => !Bits.get_ith_bit_u16_certain(bg_regs.bg3.cnt, 6)
-						_ => False
-					}
-				} else {
-					False
-				}
-				if Bits.get_seg_of_u16_certain(dispcnt, 8, 5) == 0 {
-					# Backdrop mode
-					# Color 0 of BG Palette 0 is used as backdrop color
-					# Allows mode 6/7 now to mimic mGBA & NBA, mode 6/7 does not really exist in a valid ROM
-					adjusted_backdrop_color = brightness_rgb555(backdrop_color?, effects.bldy, effect_mode == 2)
-					while $i < 240 {
-						layer_mask = select_windows_mask(dispcnt, windows, $i, False)
-						$new_fb = $new_fb.set(
-							starting_idx.plus_wrap($i),
-							if effect_mode >= 2 and Bits.get_ith_bit_u16_certain(layer_mask, 5)
-								and Bits.get_ith_bit_u16_certain(effects.bldcnt, 5) {
-								adjusted_backdrop_color
-							}
-							else {
-								backdrop_color?
-							},
-						)?
-						$i = $i + 1
-					}
-				} else if fast_single_bg {
-					bg_id = match active_bg_mask {
-						1 => 0.U64
-						2 => 1
-						4 => 2
-						_ => 3
-					}
-					selected_bg = bgs.get(bg_id)?
-					is_text = mode == 0
-						or (mode == 1 and (active_bg_mask == 1 or active_bg_mask == 2))
-					if is_text {
+
+				match select_render_path(dispcnt, active_bg_mask, effect_mode, bg_rgs) {
+					Backdrop => {
+						# Backdrop mode
+						# Color 0 of BG Palette 0 is used as backdrop color
+						# Allows mode 6/7 now to mimic mGBA & NBA, mode 6/7 does not really exist in a valid ROM
+						adjusted_backdrop_color = brightness_rgb555(backdrop_color?, effects.bldy, effect_mode == 2)
 						while $i < 240 {
-							pixel = if mode == 0 {
-								palette_index = mode0_line.indices.get($i * 4 + bg_id)?
-								bg_palette_pixel(paletteram, palette_index)?
-							} else {
-								sample_text_bg(vram, paletteram, selected_bg, $i, row_num)?
-							}
-							color = match pixel {
-								Color(c) => c
-								Transparent => backdrop_color?
-							}
-							$new_fb = $new_fb.set(starting_idx.plus_wrap($i), color)?
-							$i = $i + 1
-						}
-					} else {
-						selected_affine = if (active_bg_mask == 8) bg3 else bg2
-						var $x = selected_affine.x
-						var $y = selected_affine.y
-						while $i < 240 {
-							pixel = if mode <= 2 {
-								sample_affine_bg(vram, paletteram, selected_bg.cnt, $x, $y)?
-							} else {
-								match mode {
-									3 => sample_mode3_bg(vram, $x, $y)?
-									4 => sample_mode4_bg(vram, paletteram, dispcnt, $x, $y)?
-									_ => sample_mode5_bg(vram, dispcnt, $x, $y)?
+							layer_mask = select_windows_mask(dispcnt, windows, $i, False)
+							$new_fb = $new_fb.set(
+								starting_idx.plus_wrap($i),
+								if effect_mode >= 2 and Bits.get_ith_bit_u16_certain(layer_mask, 5)
+									and Bits.get_ith_bit_u16_certain(effects.bldcnt, 5) {
+									adjusted_backdrop_color
 								}
-							}
-							color = match pixel {
-								Color(c) => c
-								Transparent => backdrop_color?
-							}
-							$new_fb = $new_fb.set(starting_idx.plus_wrap($i), color)?
-							$x = $x.plus_wrap(selected_affine.pa)
-							$y = $y.plus_wrap(selected_affine.pc)
+								else {
+									backdrop_color?
+								},
+							)?
 							$i = $i + 1
 						}
 					}
-				} else {
-					objs = prepare_obj_line(oam, dispcnt, row_num)?
-					mosaic_h = Bits.get_seg_of_u16_certain(mosaic, 0, 4).plus_wrap(1)
-					mosaic_v = Bits.get_seg_of_u16_certain(mosaic, 4, 4).plus_wrap(1)
-					mosaic_y = row_num.minus_wrap(row_num.mod_by(mosaic_v.to_u64()))
-					obj_mosaic_h = Bits.get_seg_of_u16_certain(mosaic, 8, 4).plus_wrap(1)
-					obj_mosaic_v = Bits.get_seg_of_u16_certain(mosaic, 12, 4).plus_wrap(1)
-					obj_mosaic_dy = row_num.mod_by(obj_mosaic_v.to_u64())
-					var $bg2_fixed_x : I32
-					var $bg2_fixed_y : I32
-					bg2_mosaic_on = Bits.get_ith_bit_u16_certain(bg_regs.bg2.cnt, 6)
-					var $bg3_fixed_x : I32
-					var $bg3_fixed_y : I32
-					bg3_mosaic_on = Bits.get_ith_bit_u16_certain(bg_regs.bg3.cnt, 6)
-					dy = row_num.to_i32_wrap().minus_wrap(mosaic_y.to_i32_wrap())
-					($bg2_fixed_x, $bg2_fixed_y) = affine_row_start(bg2, bg2_mosaic_on, dy)
-					($bg3_fixed_x, $bg3_fixed_y) = affine_row_start(bg3, bg3_mosaic_on, dy)
-					var $obj_latch = {
-						pixel: Transparent,
-						priority: 4.U16,
-						mosaic_on: False,
-						obj_window: False,
-						semi_transparent: False,
-					}
-					while $i < 240 {
-						mosaic_x = $i.minus_wrap($i.mod_by(mosaic_h.to_u64()))
-						obj_layer =
-							sample_obj_layer(vram, paletteram, dispcnt, objs, $i, row_num, obj_mosaic_dy)?
-						if !obj_layer.mosaic_on
-							or !$obj_latch.mosaic_on
-							or obj_layer.priority < $obj_latch.priority
-							or $i.mod_by(obj_mosaic_h.to_u64()) == 0 {
-							$obj_latch = obj_layer
-						}
-						layer_mask = select_windows_mask(dispcnt, windows, $i, obj_layer.obj_window)
-						var $top = { pixel: Transparent, priority: 4, layer: 5 }
-						var $second = $top
-						dx = ($i - mosaic_x).to_i32_wrap()
-						(sample_bg2_fixed_x, sample_bg2_fixed_y) =
-							affine_sample_position(bg2, $bg2_fixed_x, $bg2_fixed_y, bg2_mosaic_on, dx)
-						(sample_bg3_fixed_x, sample_bg3_fixed_y) =
-							affine_sample_position(bg3, $bg3_fixed_x, $bg3_fixed_y, bg3_mosaic_on, dx)
-						if mode <= 2 {
-							var $j = if (mode == 2) 2.U64 else 0.U64 # Iterating BGs
-							while $j < (if (mode == 1) 3 else 4) {
-								if Bits.get_ith_bit_u16_certain(dispcnt, (8 + $j).to_u8_wrap())
-									and Bits.get_ith_bit_u16_certain(layer_mask, $j.to_u8_wrap()) {
-									bg = bgs.get($j)?
-									bg_pixel = if mode == 0 {
-										sample_x = if (Bits.get_ith_bit_u16_certain(bg.cnt, 6)) mosaic_x else $i
-										palette_index = mode0_line.indices.get(sample_x * 4 + $j)?
-										bg_palette_pixel(paletteram, palette_index)?
-									} else if $j == 2 {
-										sample_affine_bg(vram, paletteram, bg.cnt, sample_bg2_fixed_x, sample_bg2_fixed_y)?
-									} else if mode == 2 and $j == 3 {
-										sample_affine_bg(vram, paletteram, bg.cnt, sample_bg3_fixed_x, sample_bg3_fixed_y)?
-									} else if Bits.get_ith_bit_u16_certain(bg.cnt, 6) {
-										sample_text_bg(vram, paletteram, bg, mosaic_x, mosaic_y)?
-									} else {
-										sample_text_bg(vram, paletteram, bg, $i, row_num)?
-									}
-									priority = Bits.get_seg_of_u16_certain(bg.cnt, 0, 2)
-									if bg_pixel != Transparent and priority < $top.priority {
-										$second = $top
-										$top = { pixel: bg_pixel, layer: $j.to_u8_wrap(), priority: priority }
-									} else if bg_pixel != Transparent and priority < $second.priority {
-										$second = { pixel: bg_pixel, layer: $j.to_u8_wrap(), priority: priority }
-									}
+					SingleBg(bg_id) => {
+						selected_bg = bgs.get(bg_id)?
+						is_text = mode == 0 or bg_id < 2
+						if is_text {
+							while $i < 240 {
+								pixel = if mode == 0 {
+									palette_index = mode0_line.indices.get($i * 4 + bg_id)?
+									bg_palette_pixel(paletteram, palette_index)?
+								} else {
+									sample_text_bg(vram, paletteram, selected_bg, $i, row_num)?
 								}
-								$j = $j + 1
+								color = pixel_or_backdrop(pixel, backdrop_color)?
+								$new_fb = $new_fb.set(starting_idx.plus_wrap($i), color)?
+								$i = $i + 1
 							}
-						} else if mode < 6 {
-							if Bits.get_ith_bit_u16_certain(dispcnt, 10) and Bits.get_ith_bit_u16_certain(layer_mask, 2) {
-								bg_pixel = match mode {
-									3 => sample_mode3_bg(vram, sample_bg2_fixed_x, sample_bg2_fixed_y)?
-									4 => sample_mode4_bg(vram, paletteram, dispcnt, sample_bg2_fixed_x, sample_bg2_fixed_y)?
-									_ => sample_mode5_bg(vram, dispcnt, sample_bg2_fixed_x, sample_bg2_fixed_y)?
+						} else {
+							selected_affine = if (bg_id == 3) bg3 else bg2
+							var $x = selected_affine.x
+							var $y = selected_affine.y
+							while $i < 240 {
+								pixel = if mode <= 2 {
+									sample_affine_bg(vram, paletteram, selected_bg.cnt, $x, $y)?
+								} else {
+									sample_bitmap_bg(vram, paletteram, dispcnt, mode, $x, $y)?
 								}
-								match bg_pixel {
-									Color(c) => {
-										$top = {
-											pixel: Color(c),
-											layer: 2,
-											priority: Bits.get_seg_of_u16_certain(bg_regs.bg2.cnt, 0, 2),
+								color = pixel_or_backdrop(pixel, backdrop_color)?
+								$new_fb = $new_fb.set(starting_idx.plus_wrap($i), color)?
+								$x = $x.plus_wrap(selected_affine.pa)
+								$y = $y.plus_wrap(selected_affine.pc)
+								$i = $i + 1
+							}
+						}
+					}
+					Composite => {
+						objs = prepare_obj_line(oam, dispcnt, row_num)?
+						mosaic_h = Bits.get_seg_of_u16_certain(mosaic, 0, 4).plus_wrap(1)
+						mosaic_v = Bits.get_seg_of_u16_certain(mosaic, 4, 4).plus_wrap(1)
+						# Text BGs sample directly at the mosaic block's top-left screen coordinates;
+						# Affine BGs rewind their source coordinates by dy rows (PB, PD)
+						# and dx columns (PA, PC) to sample the same position.
+						bg_mosaic_dy = row_num.mod_by(mosaic_v.to_u64())
+						mosaic_y = row_num.minus_wrap(bg_mosaic_dy)
+						obj_mosaic_h = Bits.get_seg_of_u16_certain(mosaic, 8, 4).plus_wrap(1)
+						obj_mosaic_v = Bits.get_seg_of_u16_certain(mosaic, 12, 4).plus_wrap(1)
+						obj_mosaic_dy = row_num.mod_by(obj_mosaic_v.to_u64())
+						var $bg2_fixed_x : I32
+						var $bg2_fixed_y : I32
+						bg2_mosaic_on = Bits.get_ith_bit_u16_certain(bg_rgs.bg2.cnt, 6)
+						var $bg3_fixed_x : I32
+						var $bg3_fixed_y : I32
+						bg3_mosaic_on = Bits.get_ith_bit_u16_certain(bg_rgs.bg3.cnt, 6)
+						dy = bg_mosaic_dy.to_i32_wrap()
+						($bg2_fixed_x, $bg2_fixed_y) = affine_row_start(bg2, bg2_mosaic_on, dy)
+						($bg3_fixed_x, $bg3_fixed_y) = affine_row_start(bg3, bg3_mosaic_on, dy)
+						var $obj_latch = {
+							pixel: Transparent,
+							priority: 4.U16,
+							mosaic_on: False,
+							obj_window: False,
+							semi_transparent: False,
+						}
+						while $i < 240 {
+							bg_mosaic_dx = $i.mod_by(mosaic_h.to_u64())
+							mosaic_x = $i.minus_wrap(bg_mosaic_dx)
+							obj_layer =
+								sample_obj_layer(vram, paletteram, dispcnt, objs, $i, row_num, obj_mosaic_dy)?
+							if !obj_layer.mosaic_on
+								or !$obj_latch.mosaic_on
+								or obj_layer.priority < $obj_latch.priority
+								or $i.mod_by(obj_mosaic_h.to_u64()) == 0 {
+								$obj_latch = obj_layer
+							}
+							layer_mask = select_windows_mask(dispcnt, windows, $i, obj_layer.obj_window)
+							visible_bg_mask = active_bg_mask.bitwise_and(layer_mask)
+							var $top = { pixel: Transparent, priority: 4, layer: 5 }
+							var $second = $top
+							dx = bg_mosaic_dx.to_i32_wrap()
+							(sample_bg2_fixed_x, sample_bg2_fixed_y) =
+								affine_sample_position(bg2, $bg2_fixed_x, $bg2_fixed_y, bg2_mosaic_on, dx)
+							(sample_bg3_fixed_x, sample_bg3_fixed_y) =
+								affine_sample_position(bg3, $bg3_fixed_x, $bg3_fixed_y, bg3_mosaic_on, dx)
+							if mode <= 2 {
+								var $j = if (mode == 2) 2.U64 else 0.U64 # Iterating BGs
+								while $j < (if (mode == 1) 3 else 4) {
+									# Does the game have this BG on & allowed by the window mask at this pixel?
+									# No point of check (8 + $j) of dispcnt as L125 included that
+									if Bits.get_ith_bit_u16_certain(visible_bg_mask, $j.to_u8_wrap()) {
+										bg = bgs.get($j)?
+										bg_pixel = if mode == 0 {
+											sample_x = if (Bits.get_ith_bit_u16_certain(bg.cnt, 6)) mosaic_x else $i
+											palette_index = mode0_line.indices.get(sample_x * 4 + $j)?
+											bg_palette_pixel(paletteram, palette_index)?
+										} else if $j == 2 {
+											sample_affine_bg(vram, paletteram, bg.cnt, sample_bg2_fixed_x, sample_bg2_fixed_y)?
+										} else if $j == 3 {
+											# deleted mode == 2 check here, as only mode 2 can reach here with bg = 3
+											sample_affine_bg(vram, paletteram, bg.cnt, sample_bg3_fixed_x, sample_bg3_fixed_y)?
+										} else if Bits.get_ith_bit_u16_certain(bg.cnt, 6) {
+											sample_text_bg(vram, paletteram, bg, mosaic_x, mosaic_y)?
+										} else {
+											sample_text_bg(vram, paletteram, bg, $i, row_num)?
+										}
+										priority = Bits.get_seg_of_u16_certain(bg.cnt, 0, 2)
+										if bg_pixel != Transparent and priority < $top.priority {
+											$second = $top
+											$top = { pixel: bg_pixel, layer: $j.to_u8_wrap(), priority: priority }
+										} else if bg_pixel != Transparent and priority < $second.priority {
+											$second = { pixel: bg_pixel, layer: $j.to_u8_wrap(), priority: priority }
 										}
 									}
-									Transparent => {}
+									$j = $j + 1
+								}
+							} else if visible_bg_mask != 0 {
+								# no need to check if mode < 6 as it cannot be mode 0 - 2 when reaching here
+								# plus mode 6/7 has valid bg mask = 0
+								# So != 0 --> mode 3/4/5 --> 0b100 -> BG2 is on
+								bg_pixel =
+									sample_bitmap_bg(vram, paletteram, dispcnt, mode, sample_bg2_fixed_x, sample_bg2_fixed_y)?
+								if bg_pixel != Transparent {
+									$top = {
+										pixel: bg_pixel,
+										layer: 2,
+										priority: Bits.get_seg_of_u16_certain(bg_rgs.bg2.cnt, 0, 2),
+									}
 								}
 							}
-						}
-						match $obj_latch.pixel {
-							Color(c) if Bits.get_ith_bit_u16_certain(layer_mask, 4) => {
+							if $obj_latch.pixel != Transparent and Bits.get_ith_bit_u16_certain(layer_mask, 4) {
 								if $obj_latch.priority <= $top.priority {
 									$second = $top
-									$top = { pixel: Color(c), priority: $obj_latch.priority, layer: 4 }
+									$top = { pixel: $obj_latch.pixel, priority: $obj_latch.priority, layer: 4 }
 								} else if $obj_latch.priority <= $second.priority {
-									$second = { pixel: Color(c), priority: $obj_latch.priority, layer: 4 }
+									$second = { pixel: $obj_latch.pixel, priority: $obj_latch.priority, layer: 4 }
 								}
 							}
-							_ => {}
+							final_color = resolve_color(
+								$top,
+								$second,
+								$obj_latch.semi_transparent,
+								layer_mask,
+								effect_mode,
+								effects,
+								backdrop_color,
+							)?
+							$new_fb = $new_fb.set(starting_idx.plus_wrap($i), final_color)?
+							if mode >= 1 and mode <= 5 {
+								$bg2_fixed_x = $bg2_fixed_x.plus_wrap(bg2.pa)
+								$bg2_fixed_y = $bg2_fixed_y.plus_wrap(bg2.pc)
+							}
+							if mode == 2 {
+								$bg3_fixed_x = $bg3_fixed_x.plus_wrap(bg3.pa)
+								$bg3_fixed_y = $bg3_fixed_y.plus_wrap(bg3.pc)
+							}
+							$i = $i + 1
 						}
-						final_color = resolve_color(
-							$top,
-							$second,
-							$obj_latch.semi_transparent,
-							layer_mask,
-							effect_mode,
-							effects,
-							backdrop_color,
-						)?
-						$new_fb = $new_fb.set(starting_idx.plus_wrap($i), final_color)?
-						if mode >= 1 and mode <= 5 {
-							$bg2_fixed_x = $bg2_fixed_x.plus_wrap(bg2.pa)
-							$bg2_fixed_y = $bg2_fixed_y.plus_wrap(bg2.pc)
-						}
-						if mode == 2 {
-							$bg3_fixed_x = $bg3_fixed_x.plus_wrap(bg3.pa)
-							$bg3_fixed_y = $bg3_fixed_y.plus_wrap(bg3.pc)
-						}
-						$i = $i + 1
 					}
 				}
 			}
 			if Bits.get_ith_bit_u16_certain(effects.green_swap, 0) {
-				$i = 0
-				green_mask = 0b0000_0011_1110_0000
-				rb_mask = 0b0111_1100_0001_1111
-				while $i <= 238 {
-					a = $new_fb.get(starting_idx + $i)?
-					b = $new_fb.get(starting_idx + $i + 1)?
-					new_a = a.bitwise_and(rb_mask).bitwise_or(b.bitwise_and(green_mask))
-					new_b = b.bitwise_and(rb_mask).bitwise_or(a.bitwise_and(green_mask))
-					$new_fb = $new_fb.set(starting_idx + $i, new_a)?.set(starting_idx + $i + 1, new_b)?
-					$i = $i + 2
-				}
+				$new_fb = apply_green_swap($new_fb, starting_idx)?
 			}
 			Ok({ ..ppu, framebuffer: $new_fb, bg_vram_latch: $bg_latch })
 		}
@@ -350,7 +322,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	PpuTypes.TextBgRegs,
 	U64,
 	U64 -> Try(
-		[Transparent, Color(U16)],
+		Pixel,
 		[OutOfBounds],
 	)
 	sample_text_bg = |vram, paletteram, bg, screen_x, screen_y| {
@@ -377,11 +349,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 			lsb = if (sample_x.mod_by(2) == 0) 0 else 4
 			Bits.get_seg_of_u8_certain(raw_idx, lsb, 4)
 		}
-		if (final_idx == 0) return Ok(Transparent)
-		p_idx = mode0_palette_index(is_8bpp, entry, final_idx).to_u64()
-		p_offset = p_idx.times_wrap(2)
-		color = read_rgb555(paletteram, p_offset)?
-		Ok(Color(color))
+		bg_palette_pixel(paletteram, mode0_palette_index(is_8bpp, entry, final_idx))
 	}
 }
 
@@ -756,7 +724,7 @@ U64,
 U64,
 U64 -> Try(
 	{
-		pixel : [Transparent, Color(U16)],
+		pixel : Pixel,
 		priority : U16,
 		mosaic_on : Bool,
 		obj_window : Bool,
@@ -896,7 +864,16 @@ select_windows_mask = |dispcnt, windows, screen_x, obj_window| {
 	}
 }
 
-sample_mode3_bg : List(U8), I32, I32 -> Try([Transparent, Color(U16)], [OutOfBounds])
+sample_bitmap_bg : List(U8), List(U8), U16, U16, I32, I32 -> Try(Pixel, [OutOfBounds])
+sample_bitmap_bg = |vram, paletteram, dispcnt, mode, fixed_x, fixed_y| {
+	match mode {
+		3 => sample_mode3_bg(vram, fixed_x, fixed_y)
+		4 => sample_mode4_bg(vram, paletteram, dispcnt, fixed_x, fixed_y)
+		_ => sample_mode5_bg(vram, dispcnt, fixed_x, fixed_y)
+	}
+}
+
+sample_mode3_bg : List(U8), I32, I32 -> Try(Pixel, [OutOfBounds])
 sample_mode3_bg = |vram, fixed_x, fixed_y| {
 	if fixed_x >= 240 * 256 or fixed_x < 0 or fixed_y >= 160 * 256 or fixed_y < 0 {
 		Ok(Transparent)
@@ -907,7 +884,7 @@ sample_mode3_bg = |vram, fixed_x, fixed_y| {
 	}
 }
 
-sample_mode4_bg : List(U8), List(U8), U16, I32, I32 -> Try([Transparent, Color(U16)], [OutOfBounds])
+sample_mode4_bg : List(U8), List(U8), U16, I32, I32 -> Try(Pixel, [OutOfBounds])
 sample_mode4_bg = |vram, paletteram, dispcnt, fixed_x, fixed_y| {
 	if fixed_x >= 240 * 256 or fixed_x < 0 or fixed_y >= 160 * 256 or fixed_y < 0 {
 		Ok(Transparent)
@@ -916,16 +893,11 @@ sample_mode4_bg = |vram, paletteram, dispcnt, fixed_x, fixed_y| {
 		# 0xA000 is literally some value set by GBA hardware, ok I guess.
 		page_base = if (Bits.get_ith_bit_u16_certain(dispcnt, 4)) 0xA000.I32 else 0
 		offset = (page_base.plus_wrap(source_y.times_wrap(240)).plus_wrap(source_x)).to_u64_wrap()
-		idx = List.get(vram, offset)?.to_u64()
-		if idx == 0 {
-			Ok(Transparent)
-		} else {
-			Ok(Color(read_rgb555(paletteram, idx * 2)?))
-		}
+		bg_palette_pixel(paletteram, List.get(vram, offset)?)
 	}
 }
 
-sample_mode5_bg : List(U8), U16, I32, I32 -> Try([Transparent, Color(U16)], [OutOfBounds])
+sample_mode5_bg : List(U8), U16, I32, I32 -> Try(Pixel, [OutOfBounds])
 sample_mode5_bg = |vram, dispcnt, fixed_x, fixed_y| {
 	if fixed_x >= 160 * 256 or fixed_x < 0 or fixed_y >= 128 * 256 or fixed_y < 0 {
 		Ok(Transparent)
@@ -938,7 +910,7 @@ sample_mode5_bg = |vram, dispcnt, fixed_x, fixed_y| {
 	}
 }
 
-sample_affine_bg : List(U8), List(U8), U16, I32, I32 -> Try([Transparent, Color(U16)], [OutOfBounds])
+sample_affine_bg : List(U8), List(U8), U16, I32, I32 -> Try(Pixel, [OutOfBounds])
 sample_affine_bg = |vram, paletteram, cnt, fixed_x, fixed_y| {
 	tile_base = Bits.get_seg_of_u16_certain(cnt, 2, 2).times_wrap(0x4000).to_u64()
 	map_base = Bits.get_seg_of_u16_certain(cnt, 8, 5).times_wrap(0x800).to_u64()
@@ -958,8 +930,8 @@ sample_affine_bg = |vram, paletteram, cnt, fixed_x, fixed_y| {
 		if (entry_offset >= 0x10000) return Err(OutOfBounds) # No more than 64KiB
 		tile_num = List.get(vram, entry_offset)?
 		pixel_offset = tile_base.plus_wrap(tile_num.to_u64() * 64).plus_wrap(pixel_y * 8).plus_wrap(pixel_x)
-		idx = List.get(vram, pixel_offset)?.to_u64()
-		if (idx == 0) Ok(Transparent) else Ok(Color(read_rgb555(paletteram, idx * 2)?))
+		idx = List.get(vram, pixel_offset)?
+		bg_palette_pixel(paletteram, idx)
 	}
 }
 
@@ -1049,10 +1021,7 @@ resolve_color = |
 	best_layer = top.layer
 	second_pixel = second.pixel
 	second_layer = second.layer
-	color = match best_pixel {
-		Transparent => backdrop_color?
-		Color(c) => c
-	}
+	color = pixel_or_backdrop(best_pixel, backdrop_color)?
 	normal_alpha = effect_mode == 1 and Bits.get_ith_bit_u16_certain(layer_mask, 5)
 		and Bits.get_ith_bit_u16_certain(effects.bldcnt, best_layer)
 	# In NBA a topmost semi-transparent OBJ can bypass normal SFX gates.
@@ -1060,10 +1029,7 @@ resolve_color = |
 	if best_layer != 5
 		and (force_alpha or normal_alpha)
 		and Bits.get_ith_bit_u16_certain(effects.bldcnt, 8 + second_layer) {
-		second_color = match second_pixel {
-			Transparent => backdrop_color?
-			Color(c) => c
-		}
+		second_color = pixel_or_backdrop(second_pixel, backdrop_color)?
 		Ok(blend_rgb555(color, second_color, effects.bldalpha))
 	} else if Bits.get_ith_bit_u16_certain(layer_mask, 5)
 		and effect_mode >= 2
@@ -1094,7 +1060,7 @@ read_u16_le = |lst, idx| read_u16_le_masked(lst, idx, 0xFFFF)
 read_rgb555 : List(U8), U64 -> Try(U16, [OutOfBounds])
 read_rgb555 = |lst, idx| read_u16_le_masked(lst, idx, 0b111_1111_1111_1111)
 
-bg_palette_pixel : List(U8), U8 -> Try([Transparent, Color(U16)], [OutOfBounds])
+bg_palette_pixel : List(U8), U8 -> Try(Pixel, [OutOfBounds])
 bg_palette_pixel = |paletteram, palette_index| {
 	if (palette_index == 0) return Ok(Transparent)
 	Ok(Color(read_rgb555(paletteram, palette_index.to_u64() * 2)?))
@@ -1116,4 +1082,46 @@ affine_sample_position = |affine, fixed_x, fixed_y, mosaic_on, dx| {
 	} else {
 		(fixed_x, fixed_y)
 	}
+}
+
+select_render_path : U16, U16, U16, BgRegs -> RenderPath
+select_render_path = |dispcnt, active_bg_mask, effect_mode, bg_rgs| {
+	if (Bits.get_seg_of_u16_certain(dispcnt, 8, 5) == 0) return Backdrop
+	if effect_mode != 0
+		or dispcnt.bitwise_and(0xF000) != 0 {
+		Composite
+	} else {
+		match active_bg_mask {
+			1 if !Bits.get_ith_bit_u16_certain(bg_rgs.bg0.cnt, 6) => SingleBg(0.U64)
+			2 if !Bits.get_ith_bit_u16_certain(bg_rgs.bg1.cnt, 6) => SingleBg(1)
+			4 if !Bits.get_ith_bit_u16_certain(bg_rgs.bg2.cnt, 6) => SingleBg(2)
+			8 if !Bits.get_ith_bit_u16_certain(bg_rgs.bg3.cnt, 6) => SingleBg(3)
+			_ => Composite
+		}
+	}
+}
+
+pixel_or_backdrop : Pixel, Try(U16, [OutOfBounds]) -> Try(U16, [OutOfBounds])
+pixel_or_backdrop = |pixel, backdrop_color| {
+	match pixel {
+		Color(c) => Ok(c)
+		Transparent => backdrop_color
+	}
+}
+
+apply_green_swap : List(U16), U64 -> Try(List(U16), [OutOfBounds])
+apply_green_swap = |framebuffer, starting_idx| {
+	var $i = 0
+	green_mask = 0b0000_0011_1110_0000
+	rb_mask = 0b0111_1100_0001_1111
+	var $new_fb = framebuffer
+	while $i <= 238 {
+		a = $new_fb.get(starting_idx + $i)?
+		b = $new_fb.get(starting_idx + $i + 1)?
+		new_a = a.bitwise_and(rb_mask).bitwise_or(b.bitwise_and(green_mask))
+		new_b = b.bitwise_and(rb_mask).bitwise_or(a.bitwise_and(green_mask))
+		$new_fb = $new_fb.set(starting_idx + $i, new_a)?.set(starting_idx + $i + 1, new_b)?
+		$i = $i + 2
+	}
+	Ok($new_fb)
 }
