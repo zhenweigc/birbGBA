@@ -329,13 +329,8 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 		pixel_offset = row_offset + (if (is_8bpp) sample_x else sample_x // 2)
 		if (pixel_offset >= 65536) return Err(OutOfBounds)
 		raw_idx = vram.get(pixel_offset)?
-		final_idx = if is_8bpp {
-			raw_idx
-		} else {
-			lsb = if (sample_x.mod_by(2) == 0) 0 else 4
-			Bits.get_seg_of_u8_certain(raw_idx, lsb, 4)
-		}
-		bg_palette_pixel(paletteram, mode0_palette_index(is_8bpp, entry, final_idx))
+		final_idx = unpack_tile_pixel_from_byte(is_8bpp, raw_idx, sample_x)
+		bg_palette_pixel(paletteram, tile_palette_index(is_8bpp, entry, final_idx))
 	}
 }
 
@@ -439,9 +434,9 @@ mode0_next_bg_pixel = |vram, bgcnt, state, prev_latch| {
 		}
 		(_, _) => (state, prev_latch)
 	}
-	pixel_in_halfword = pixels_per_halfword - state_for_pixel.pixels_left
+	pixel_in_halfword = pixels_per_halfword.minus_wrap(state_for_pixel.pixels_left)
 	pixel = mode0_unpack_tile_pixel(bgcnt, state_for_pixel.entry, state_for_pixel.raw, pixel_in_halfword)
-	index = mode0_palette_index(is_8bpp, state_for_pixel.entry, pixel)
+	index = tile_palette_index(is_8bpp, state_for_pixel.entry, pixel)
 
 	Ok({
 		index,
@@ -458,7 +453,7 @@ mode0_fetch_tile_halfword = |vram, row, flip_x, prev_latch| {
 	Ok({
 		row: {
 			next_addr: if (flip_x) row.next_addr.minus_wrap(2) else row.next_addr.plus_wrap(2),
-			halfwords_left: row.halfwords_left - 1,
+			halfwords_left: row.halfwords_left.minus_wrap(1),
 		},
 		raw,
 	})
@@ -469,18 +464,12 @@ mode0_unpack_tile_pixel = |bgcnt, entry, raw, pixel_in_halfword| {
 	is_8bpp = Bits.get_ith_bit_u16_certain(bgcnt, 7)
 	flip_x = Bits.get_ith_bit_u16_certain(entry, 10)
 	if is_8bpp {
-		byte_index = if (flip_x) 1 - pixel_in_halfword else pixel_in_halfword
-		raw.shr_wrap(byte_index * 8).to_u8_wrap()
+		byte_index = if (flip_x) (1.U8).minus_wrap(pixel_in_halfword) else pixel_in_halfword
+		raw.shr_wrap(byte_index.times_wrap(8)).to_u8_wrap()
 	} else {
-		half_byte_index = if (flip_x) 3 - pixel_in_halfword else pixel_in_halfword
-		Bits.get_seg_of_u16_certain(raw, half_byte_index * 4, 4).to_u8_wrap()
+		half_byte_index = if (flip_x) (3.U8).minus_wrap(pixel_in_halfword) else pixel_in_halfword
+		Bits.get_seg_of_u16_certain(raw, half_byte_index.times_wrap(4), 4).to_u8_wrap()
 	}
-}
-
-mode0_palette_index : Bool, U16, U8 -> U8
-mode0_palette_index = |is_8bpp, entry, pixel| {
-	if (pixel == 0 or is_8bpp) return pixel
-	Bits.get_seg_of_u16_certain(entry, 12, 4).to_u8_wrap().times_wrap(16).plus_wrap(pixel)
 }
 
 is_mode0_tilemap_fetch_cycle : U64, U16 -> Bool
@@ -499,7 +488,7 @@ U16 -> Try(
 	[OutOfBounds],
 )
 mode0_fetch_tilemap_entry = |vram, cycle, bg, sample_line, state, prev_latch| {
-	# Better call s_mode0_tilemap_fetch() to make sure you're reading tilemaps
+	# Better call is_mode0_tilemap_fetch_cycle() to make sure you're reading tilemaps
 	pos = mode0_map_fetch_position(cycle, bg, sample_line)
 	entry = fetch_mode0_bg_halfword(vram, pos.entry_offset, prev_latch)?
 	if (cycle >= 1004) return Ok({ state, latch: entry })
@@ -514,7 +503,8 @@ mode0_map_fetch_position = |cycle, bg, sample_line| {
 
 	step = cycle // 4 + bg.hofs.mod_by(8).to_u64()
 	# The first tilemap fetch is at step 8.
-	tiles_since_first_fetch = (step - 8) // 8
+	# wrap is ok as mode0_fetch_tilemap_entry() is called AFTER is_mode0_tilemap_fetch_cycle() check
+	tiles_since_first_fetch = step.minus_wrap(8) // 8
 	unwrapped_tile_x = bg.hofs.to_u64() // 8 + tiles_since_first_fetch
 	y = sample_line.plus_wrap(bg.vofs.to_u64())
 	tile_x = unwrapped_tile_x.mod_by(width_tiles)
@@ -673,7 +663,7 @@ prepare_obj_line = |oam, dispcnt, row_num| {
 				shape = Bits.get_seg_of_u16_certain(obj.attr0, 14, 2)
 				size = Bits.get_seg_of_u16_certain(obj.attr1, 14, 2)
 				(width, height) = decode_size(shape, size)?
-				box_height = if (Bits.get_seg_of_u16_certain(obj.attr0, 8, 2) == 3) height * 2 else height
+				(_, box_height) = obj_box_size(obj.attr0, width, height)
 				obj_y = Bits.get_seg_of_u16_certain(obj.attr0, 0, 8).to_u64()
 				end_y = obj_y.plus_wrap(box_height).mod_by(256)
 				# a wrapped OBJ end Y keeps only the top segment, stolen from NBA
@@ -739,6 +729,18 @@ decode_size = |shape, size| {
 	sizes.get(shape.to_u64() * 4 + size.to_u64())
 }
 
+obj_box_size : U16, U64, U64 -> (U64, U64)
+obj_box_size = |attr0, width, height| {
+	# Affine double-size mode doubles the OBJ field in both dimensions
+	# to reduce clipping during rotation or scaling; source texture dimensions remain unchanged
+	# Nintendo manual P64 & 65
+	if Bits.get_seg_of_u16_certain(attr0, 8, 2) == 0b11 {
+		(width.times_wrap(2), height.times_wrap(2))
+	} else {
+		(width, height)
+	}
+}
+
 read_obj_affine : List(U8), U64 -> Try(ObjAffineMatrix, [OutOfBounds])
 read_obj_affine = |oam, matrix_idx| {
 	two_comp_transform_u16 = |x| if (Bits.get_ith_bit_u16_certain(x, 15)) x.to_i32().minus_wrap(65536) else x.to_i32()
@@ -772,45 +774,44 @@ U64 -> Try(
 	[OutOfBounds, TempNotSupportedObj, ProhibitedCode],
 )
 sample_obj_layer = |vram, paletteram, dispcnt, objs, screen_x, screen_y, obj_mosaic_dy| {
-	if Bits.get_ith_bit_u16_certain(dispcnt, 12) {
-		var $pixel = Transparent
-		var $priority = 4.U16
-		var $obj_window = False
-		obj_count = objs.len()
-		var $obj_idx = 0.U64
-		var $mosaic_on = False
-		var $semi_transparent = False
-		while $obj_idx < obj_count {
-			obj = objs.get($obj_idx)?
-			obj_mode = Bits.get_seg_of_u16_certain(obj.attr0, 10, 2)
-			cur_priority = Bits.get_seg_of_u16_certain(obj.attr2, 10, 2)
-			cur_mosaic_on = obj_mode != 2 and Bits.get_ith_bit_u16_certain(obj.attr0, 12)
-			sampled = sample_obj(vram, paletteram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy)?
-			# Transparent OBJ texels may update priority/mosaic without replacing color or its alpha flag.
-			if (sampled == Outside) {} else if sampled == Transparent {
+	# The 12th bit check of dispcnt can be skipped as prepare_obj_line() will check it first, and then rtn an empty obj list
+	var $pixel = Transparent
+	var $priority = 4.U16
+	var $obj_window = False
+	obj_count = objs.len()
+	var $obj_idx = 0.U64
+	var $mosaic_on = False
+	var $semi_transparent = False
+	while $obj_idx < obj_count {
+		obj = objs.get($obj_idx)?
+		obj_mode = Bits.get_seg_of_u16_certain(obj.attr0, 10, 2)
+		cur_priority = Bits.get_seg_of_u16_certain(obj.attr2, 10, 2)
+		cur_mosaic_on = obj_mode != 2 and Bits.get_ith_bit_u16_certain(obj.attr0, 12)
+		sampled = sample_obj(vram, paletteram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy)?
+		# Transparent OBJ texels may update priority/mosaic without replacing color or its alpha flag.
+		match sampled {
+			Outside => {}
+			ObjWindow => {
+				$obj_window = True
+			}
+			Transparent => {
 				if cur_priority < $priority or $pixel == Transparent {
 					$priority = cur_priority
 					$mosaic_on = cur_mosaic_on
 				}
-			} else if sampled == ObjWindow {
-				$obj_window = True
-			} else {
+			}
+			Color(c) => {
 				if cur_priority < $priority or $pixel == Transparent {
 					$priority = cur_priority
-					$pixel = sampled
+					$pixel = Color(c)
 					$mosaic_on = cur_mosaic_on
 					$semi_transparent = obj_mode == 1
 				}
 			}
-			$obj_idx = $obj_idx + 1
 		}
-		match $pixel {
-			Color(c) => Ok({ pixel: Color(c), priority: $priority, mosaic_on: $mosaic_on, obj_window: $obj_window, semi_transparent: $semi_transparent })
-			_ => Ok({ pixel: Transparent, priority: $priority, mosaic_on: $mosaic_on, obj_window: $obj_window, semi_transparent: $semi_transparent })
-		}
-	} else {
-		Ok({ pixel: Transparent, priority: 4.U16, mosaic_on: False, obj_window: False, semi_transparent: False }) # again, 4 is a fake priority.
+		$obj_idx = $obj_idx + 1
 	}
+	Ok({ pixel: $pixel, priority: $priority, mosaic_on: $mosaic_on, obj_window: $obj_window, semi_transparent: $semi_transparent })
 }
 
 sample_obj : List(U8),
@@ -836,12 +837,7 @@ sample_obj = |vram, paletteram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy|
 				Ok(ObjWindow)
 			} else {
 				is_8bpp = Bits.get_ith_bit_u16_certain(obj.attr0, 13)
-				palette_num = Bits.get_seg_of_u16_certain(obj.attr2, 12, 4)
-				p_idx = if is_8bpp {
-					final_idx.to_u64()
-				} else {
-					palette_num.times_wrap(16).plus_wrap(final_idx.to_u16()).to_u64()
-				}
+				p_idx = tile_palette_index(is_8bpp, obj.attr2, final_idx).to_u64()
 				p_offset = p_idx.times_wrap(2) + 0x200
 				color = read_rgb555(paletteram, p_offset)?
 				Ok(Color(color))
@@ -882,8 +878,8 @@ sample_obj_index = |vram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy| {
 	local_y = screen_y.plus_wrap(256).minus_wrap(obj_y.to_u64()).mod_by(256)
 	if (shape == 3) return Err(ProhibitedCode)
 	(width, height) = (obj.width, obj.height)
-	box_height = if (Bits.get_seg_of_u16_certain(obj.attr0, 8, 2) == 3) height * 2 else height
-	box_width = if (Bits.get_seg_of_u16_certain(obj.attr0, 8, 2) == 3) width * 2 else width
+	(box_width, box_height) = obj_box_size(obj.attr0, width, height)
+
 	# Current screen pixel is outside this OBJ
 	if (local_x >= box_width or local_y >= box_height) return Ok(Outside)
 	adjusted_y = if (obj_mode != 2
@@ -897,10 +893,10 @@ sample_obj_index = |vram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy| {
 		Matrix(p) => {
 			dx = local_x.to_i32_wrap().minus_wrap((box_width // 2).to_i32_wrap())
 			dy = adjusted_y.to_i32_wrap().minus_wrap((box_height // 2).to_i32_wrap())
-			fixed_x = p.pa * dx + p.pb * dy + width.to_i32_wrap() * 128
-			fixed_y = p.pc * dx + p.pd * dy + height.to_i32_wrap() * 128
-			if fixed_x < 0 or fixed_x >= (width * 256).to_i32_wrap()
-				or fixed_y < 0 or fixed_y >= (height * 256).to_i32_wrap() {
+			fixed_x = p.pa * dx + p.pb * dy + width.to_i32_wrap().times_wrap(128)
+			fixed_y = p.pc * dx + p.pd * dy + height.to_i32_wrap().times_wrap(128)
+			if fixed_x < 0 or fixed_x >= width.times_wrap(256).to_i32_wrap()
+				or fixed_y < 0 or fixed_y >= height.times_wrap(256).to_i32_wrap() {
 				return Ok(Outside)
 			} else {
 				((fixed_x // 256).to_u64_wrap(), (fixed_y // 256).to_u64_wrap())
@@ -928,12 +924,7 @@ sample_obj_index = |vram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy| {
 	byte_offset = if (is_8bpp) pixel_y.times_wrap(8).plus_wrap(pixel_x) else pixel_y.times_wrap(4).plus_wrap(pixel_x // 2)
 	pixel_addr = (0x10000.U64).plus_wrap(tile_start.plus_wrap(byte_offset).mod_by(0x8000))
 	pixel_byte = vram.get(pixel_addr)?
-	final_idx = if is_8bpp {
-		pixel_byte
-	} else {
-		lsb = if (pixel_x.mod_by(2) == 0) 0 else 4
-		Bits.get_seg_of_u8_certain(pixel_byte, lsb, 4)
-	}
+	final_idx = unpack_tile_pixel_from_byte(is_8bpp, pixel_byte, pixel_x)
 	if (final_idx == 0) Ok(Transparent) else Ok(Index(final_idx))
 }
 
@@ -998,7 +989,7 @@ resolve_color = |
 	force_alpha = best_layer == 4 and obj_semi_transparent
 	if best_layer != 5
 		and (force_alpha or normal_alpha)
-		and Bits.get_ith_bit_u16_certain(effects.bldcnt, 8 + second_layer) {
+		and Bits.get_ith_bit_u16_certain(effects.bldcnt, second_layer.plus_wrap(8)) {
 		second_color = pixel_or_backdrop(second_pixel, backdrop_color)?
 		Ok(blend_rgb555(color, second_color, effects.bldalpha))
 	} else if Bits.get_ith_bit_u16_certain(layer_mask, 5)
@@ -1035,7 +1026,7 @@ blend_rgb555 = |color_1, color_2, bldalpha| {
 		(Bits.get_seg_of_u16_certain(color_1, 10, 5) * ev1
 			+ Bits.get_seg_of_u16_certain(color_2, 10, 5) * ev2) // 16,
 	)
-	mixed_r + mixed_g * 32 + mixed_b * 1024
+	pack_rgb555(mixed_r, mixed_g, mixed_b)
 }
 
 brightness_rgb555 : U16, U16, Bool -> U16
@@ -1053,12 +1044,12 @@ brightness_rgb555 = |color, bldy, increase| {
 		)
 	} else {
 		(
-			r - (r * evy // 16),
-			g - (g * evy // 16),
-			b - (b * evy // 16),
+			r.minus_wrap(r * evy // 16),
+			g.minus_wrap(g * evy // 16),
+			b.minus_wrap(b * evy // 16),
 		)
 	}
-	r_adjusted + g_adjusted * 32 + b_adjusted * 1024
+	pack_rgb555(r_adjusted, g_adjusted, b_adjusted)
 }
 
 apply_green_swap : List(U16), U64 -> Try(List(U16), [OutOfBounds])
@@ -1078,6 +1069,22 @@ apply_green_swap = |framebuffer, starting_idx| {
 	Ok($new_fb)
 }
 
+unpack_tile_pixel_from_byte : Bool, U8, U64 -> U8
+unpack_tile_pixel_from_byte = |is_8bpp, pixel_byte, pixel_x| {
+	if is_8bpp {
+		pixel_byte
+	} else {
+		lsb = if (pixel_x.mod_by(2) == 0) 0 else 4
+		Bits.get_seg_of_u8_certain(pixel_byte, lsb, 4)
+	}
+}
+
+tile_palette_index : Bool, U16, U8 -> U8
+tile_palette_index = |is_8bpp, entry, pixel| {
+	if (pixel == 0 or is_8bpp) return pixel
+	Bits.get_seg_of_u16_certain(entry, 12, 4).to_u8_wrap().times_wrap(16).plus_wrap(pixel)
+}
+
 bg_palette_pixel : List(U8), U8 -> Try(Pixel, [OutOfBounds])
 bg_palette_pixel = |paletteram, palette_index| {
 	if (palette_index == 0) return Ok(Transparent)
@@ -1095,3 +1102,6 @@ read_u16_le_masked = |lst, idx, mask| {
 	Ok((List.get(lst, idx)?.to_u16()
 		+ List.get(lst, idx.plus_wrap(1))?.to_u16().shl_wrap(8)).bitwise_and(mask))
 }
+
+pack_rgb555 : U16, U16, U16 -> U16
+pack_rgb555 = |r, g, b| r.plus_wrap(g.times_wrap(32)).plus_wrap(b.times_wrap(1024))
