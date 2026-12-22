@@ -4,7 +4,7 @@ SoundSquare :: {}.{
 	square_advance_phase : U16, U32, U8, U64 -> { frequency_timer : U32, duty_position : U8 }
 	square_advance_phase = |freq_reg, frequency_timer, duty_position, elapsed_cycles| {
 		if elapsed_cycles < frequency_timer.to_u64() {
-			return { frequency_timer: frequency_timer - elapsed_cycles.to_u32_wrap(), duty_position }
+			return { frequency_timer: frequency_timer.minus_wrap(elapsed_cycles.to_u32_wrap()), duty_position }
 		}
 		step_cycles = square_step_cycles(freq_reg).to_u64()
 		remaining = if frequency_timer == 0 {
@@ -12,9 +12,9 @@ SoundSquare :: {}.{
 		} else {
 			frequency_timer.to_u64()
 		}
-		if (elapsed_cycles < remaining) return { frequency_timer: (remaining - elapsed_cycles).to_u32_wrap(), duty_position }
+		if (elapsed_cycles < remaining) return { frequency_timer: (remaining.minus_wrap(elapsed_cycles)).to_u32_wrap(), duty_position }
 
-		extra = elapsed_cycles - remaining
+		extra = elapsed_cycles.minus_wrap(remaining)
 		steps = 1 + extra // step_cycles
 		new_duty_position = (duty_position.to_u64() + steps).mod_by(8).to_u8_wrap()
 		new_frequency_timer = (step_cycles - extra.mod_by(step_cycles)).to_u32_wrap()

@@ -997,7 +997,8 @@ dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind
 		(advanced, latch_val)
 	} else {
 		(intermediate_m, before_latch_val) = dma_read(m, width, reg.source_addr, req_read_kind, Dma(selection))?
-		val_with_width_considered = if (width == W32) before_latch_val else (before_latch_val.shl_wrap(16) + before_latch_val)
+		val_with_width_considered = # W16 -> before_latch_val using lower 16bits anyway
+			if (width == W32) before_latch_val else (before_latch_val.shl_wrap(16).bitwise_or(before_latch_val))
 		(
 			{
 				..intermediate_m,

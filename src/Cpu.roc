@@ -39,8 +39,11 @@ Cpu := {
 
 	advance_prefetch_fill : U64, U64 -> [Pending(U64), Filled(U64)]
 	advance_prefetch_fill = |cycles_left, idle_cycles| {
-		if (idle_cycles < cycles_left) return Pending(cycles_left - idle_cycles)
-		Filled(idle_cycles - cycles_left)
+		if idle_cycles < cycles_left {
+			Pending(cycles_left.minus_wrap(idle_cycles))
+		} else {
+			Filled(idle_cycles.minus_wrap(cycles_left))
+		}
 	}
 
 	# fill_addr should be halfword aligned
@@ -119,7 +122,7 @@ Cpu := {
 			Nothing => Nothing
 			Stream({ head_addr, ready_count, in_flight }) => {
 				if ready_count > 0 and addr_requested == head_addr {
-					return Ready(Stream({ head_addr: head_addr + 2, ready_count: ready_count - 1, in_flight }))
+					return Ready(Stream({ head_addr: head_addr + 2, ready_count: ready_count.minus_wrap(1), in_flight }))
 				}
 				match in_flight {
 					Filling({ addr, cycles_left }) if addr == addr_requested => WaitForFill(cycles_left)
@@ -344,7 +347,7 @@ Cpu := {
 						)
 					cycles_needed =
 						Bus.access_cycles(current_mv.wait_cnt, request.width, request.addr, request.access_kind)
-					if (cycles_needed >= event_at - engine_at_dispatch.now)
+					if (cycles_needed >= event_at.minus_wrap(engine_at_dispatch.now))
 						return Ok(
 							finish_block(
 								core,
@@ -357,7 +360,7 @@ Cpu := {
 						)
 
 					first_dma_write = limits.schedule_dma and dma_scheduled_at == None
-					write_at = engine_at_dispatch.now + cycles_needed
+					write_at = engine_at_dispatch.now.plus_wrap(cycles_needed)
 					if (first_dma_write and write_at > U64.highest - 2)
 						return Ok(
 							finish_block(
@@ -405,12 +408,12 @@ Cpu := {
 						after_write,
 						AfterDataAccess(next_execution),
 						actions_completed,
-						if (first_dma_write) event_at.min(write_at + 2) else event_at,
+						if (first_dma_write) event_at.min(write_at.plus_wrap(2)) else event_at,
 						if (first_dma_write) At(write_at) else dma_scheduled_at,
 					)
 				}
 				Complete(outcome) => {
-					if outcome.remaining_cycles >= event_at - engine_at_dispatch.now {
+					if outcome.remaining_cycles >= event_at.minus_wrap(engine_at_dispatch.now) {
 						return Ok(
 							finish_block(
 								core,
@@ -425,7 +428,7 @@ Cpu := {
 
 					completed = {
 						..engine_at_dispatch,
-						now: engine_at_dispatch.now + outcome.remaining_cycles,
+						now: engine_at_dispatch.now.plus_wrap(outcome.remaining_cycles),
 					}
 					marked = if outcome.remaining_cycles > 0 {
 						{
@@ -482,7 +485,7 @@ Cpu := {
 						request.addr,
 						base_cycles,
 					)
-					if plan.cycles >= event_at - engine_at_dispatch.now {
+					if plan.cycles >= event_at.minus_wrap(engine_at_dispatch.now) {
 						return Ok(
 							finish_block(
 								core,
@@ -566,7 +569,7 @@ Cpu := {
 						}
 					}
 					after_read = {
-						now: engine_at_dispatch.now + plan.cycles,
+						now: engine_at_dispatch.now.plus_wrap(plan.cycles),
 						signal,
 						pipeline: mark_fetch_nonsequential(engine_at_dispatch.pipeline),
 						gamepak_prefetch: plan.next_prefetch,
@@ -659,12 +662,12 @@ Cpu := {
 			{ cycles: fetch_cycles(mv.wait_cnt, addr, width, req_kind), next_prefetch: rs.gamepak_prefetch }
 		}
 		cycles_needed = plan.cycles
-		if (cycles_needed >= event_at - rs.now) return Ok(NeedsSlow)
+		if (cycles_needed >= event_at.minus_wrap(rs.now)) return Ok(NeedsSlow)
 
 		if addr >= 0x4000 and addr < 0x100_0000 { # Unmapped reigon right after BIOS
 			alignment = if (width == W16) 2 else 4
 			if (addr.mod_by(alignment) != 0) return Err(MisalignedAddress(addr))
-			new_rs = { ..rs, now: rs.now + cycles_needed }
+			new_rs = { ..rs, now: rs.now.plus_wrap(cycles_needed) }
 			Ok(Fetched({ state: new_rs, code: Unmapped(addr) }))
 		} else {
 			cxt = {
@@ -704,7 +707,7 @@ Cpu := {
 				Fetched({
 					state: {
 						..rs,
-						now: rs.now + cycles_needed,
+						now: rs.now.plus_wrap(cycles_needed),
 						signal,
 						gamepak_prefetch: plan.next_prefetch,
 					},
@@ -810,22 +813,22 @@ arm_open_bus_candidate = |pipe| {
 # https://problemkaputt.de/gbatek-gba-unpredictable-things.htm
 thumb_open_bus_candidate : U32, CpuTypes.Pipeline -> [None, Value(U32)]
 thumb_open_bus_candidate = |pc, pipe| {
-	match pipe {
+	match pipe { # word* seems to be U32, but hey it's thumb, so....
 		Ready({ first, second: Opcode(word2), .. }) => {
 			match MemoryRegion.memory_map_decode(pc.plus_wrap(4)).region {
 				CPUExternalRAM | PaletteRAM | VRAM | GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 =>
-					Value(word2.shl_wrap(16) + word2.bitwise_and(0xFFFF))
+					Value(word2.shl_wrap(16).bitwise_or(word2))
 				CPUInternalRAM => match first {
 					Opcode(word1) => if pc.bitwise_and(0b11) == 0 {
-						Value(word1.shl_wrap(16) + word2)
+						Value(word1.shl_wrap(16).bitwise_or(word2))
 					} else {
-						Value(word2.shl_wrap(16) + word1)
+						Value(word2.shl_wrap(16).bitwise_or(word1))
 					}
 					_ => None
 				}
 				SystemROM | OAM => match first {
 					Opcode(word1) if pc.bitwise_and(0b10) != 0 =>
-						Value(word2.shl_wrap(16) + word1)
+						Value(word2.shl_wrap(16).bitwise_or(word1))
 					_ => None # Higher halfword needs PC+6, well I do not have it here.
 				}
 				_ => None

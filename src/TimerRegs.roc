@@ -284,13 +284,13 @@ TimerRegs :: {
 								safe_limit = limit.min(U64.highest.minus_wrap(p))
 								if (t > safe_limit) return NoBatch
 								# Exclude the overflow tick; it must take the normal event path.
-								batch_tick_count = (1 + (safe_limit - t) // p)
+								batch_tick_count = (1 + (safe_limit.minus_wrap(t)) // p)
 									.min(65535 - timer0.counter.to_u64())
 									.min(budget.to_u64())
 								if (batch_tick_count < 2) return NoBatch
 								# Each batched ordinary tick replaces one original Halt action.
 								return Batch({
-									last_at: t + (batch_tick_count - 1).times_wrap(p),
+									last_at: t + (batch_tick_count.minus_wrap(1)).times_wrap(p),
 									actions: batch_tick_count.to_u32_wrap(),
 								})
 							}
@@ -323,7 +323,7 @@ TimerRegs :: {
 			match clock_period(reg, selection) {
 				NoClock => unchanged
 				Period(p) => {
-					num_of_timer_tick_until_batch_limit = 1 + (batch_limit - t) // p
+					num_of_timer_tick_until_batch_limit = 1 + (batch_limit.minus_wrap(t)) // p
 					# batch_limit is before overflow, so counter + tick count fits in U16.
 					new_counter = reg.counter + num_of_timer_tick_until_batch_limit.to_u16_wrap()
 					next_tick_time = t + num_of_timer_tick_until_batch_limit * p
@@ -362,7 +362,7 @@ TimerRegs :: {
 			None => limit
 			At(t) => {
 				if (t == 0) return NoBatch
-				limit.min(t - 1)
+				limit.min(t.minus_wrap(1))
 			}
 		}
 		if (first_at > batch_limit) return NoBatch
@@ -550,7 +550,7 @@ timer_tick : TimerReg -> (TimerReg, Bool)
 timer_tick = |reg| {
 	old_val = reg.counter
 	if old_val < 0xFFFF {
-		({ ..reg, counter: old_val + 1 }, False)
+		({ ..reg, counter: old_val.plus_wrap(1) }, False)
 	} else {
 		# Incrementing a counter at 0xFFFF causes overflow.
 		({ ..reg, counter: reg.reload }, True)
@@ -712,7 +712,7 @@ moment_needs_process = |reg, selection, batch_overflow| {
 			Period(p) => {
 				# Overflow occurs on tick (65536 - counter)
 				delta = U64.minus_wrap(65535, reg.counter.to_u64()).times_wrap(p)
-				if (delta > U64.highest - t) At(t) else At(t + delta)
+				if (delta > U64.highest - t) At(t) else At(t.plus_wrap(delta))
 			}
 		}
 	}

@@ -162,9 +162,9 @@ SoundState :: {
 		if !master_enabled(state) {
 			until_tick = state.cycles_to_frame_tick.to_u64()
 			remaining = if elapsed_cycles < until_tick {
-				(until_tick - elapsed_cycles).to_u32_wrap()
+				(until_tick.minus_wrap(elapsed_cycles)).to_u32_wrap()
 			} else { # 32768 comes from the 512 Hz fixed clock for PSGs
-				32768 - (elapsed_cycles - until_tick).mod_by(32768).to_u32_wrap()
+				32768 - (elapsed_cycles.minus_wrap(until_tick)).mod_by(32768).to_u32_wrap()
 			} # CPU needs to go this many cyces for it to tick once
 			return { ..state, cycles_to_frame_tick: remaining }
 		}
@@ -181,9 +181,9 @@ SoundState :: {
 				sound3state: sound3_advance_phase($cur.sound3, $cur.sound3state, chunk, $cur.wave_ram),
 				sound4state: sound4_advance_phase($cur.sound4, $cur.sound4state, chunk),
 			}
-			$left = $left - chunk
+			$left = $left.minus_wrap(chunk)
 			if chunk < until_tick {
-				$cur = { ..$cur, cycles_to_frame_tick: (until_tick - chunk).to_u32_wrap() }
+				$cur = { ..$cur, cycles_to_frame_tick: (until_tick.minus_wrap(chunk)).to_u32_wrap() }
 			} else {
 				step = $cur.next_frame_step
 				$cur = psg_frame_tick($cur, step)
@@ -1013,7 +1013,7 @@ envelope_tick = |envelope_reg, envelope| {
 	if (envelope_period == 0) return { ..envelope, envelope_running: False }
 
 	if envelope.envelope_timer > 1 {
-		return { ..envelope, envelope_timer: envelope.envelope_timer - 1 }
+		return { ..envelope, envelope_timer: envelope.envelope_timer.minus_wrap(1) }
 	}
 
 	isIncrease = Bits.get_ith_bit_u16_certain(envelope_reg, 11)
@@ -1349,7 +1349,7 @@ sound4_advance_phase = |reg, state, elapsed_cycles| {
 			return { ..state, frequency_timer: 0, held_level: 0 }
 		}
 
-		return { ..state, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
+		return { ..state, frequency_timer: (remaining.minus_wrap(elapsed_cycles)).to_u32_wrap() }
 	}
 
 	{ frequency_timer, lfsr, output_high } =
@@ -1418,7 +1418,7 @@ sound_fifo_push_word : SoundFIFO, U32 -> Try(SoundFIFO, [OutOfBounds])
 sound_fifo_push_word = |fifo, val| {
 	if fifo.count < 7 {
 		idx = (fifo.read_pos + fifo.count).mod_by(7).to_u64()
-		Ok({ ..fifo, buffer: List.set(fifo.buffer, idx, val)?, count: fifo.count + 1 })
+		Ok({ ..fifo, buffer: List.set(fifo.buffer, idx, val)?, count: fifo.count.plus_wrap(1) })
 	} else {
 		# Overflow behavior, copied from NBA
 		Ok(sound_fifo_reset(fifo))
@@ -1432,14 +1432,14 @@ sound_fifo_sample = |fifo| {
 			..fifo,
 			pipe_word: fifo.buffer.get(fifo.read_pos.to_u64())?,
 			pipe_remaining: 4,
-			count: fifo.count - 1,
+			count: fifo.count.minus_wrap(1),
 			read_pos: (fifo.read_pos + 1).mod_by(7),
 		}
 	} else {
 		fifo
 	}
 	(new_pipe_word, new_pipe_remaining) = if pipe_loaded.pipe_remaining > 0 {
-		(pipe_loaded.pipe_word.shr_wrap(8), pipe_loaded.pipe_remaining - 1)
+		(pipe_loaded.pipe_word.shr_wrap(8), pipe_loaded.pipe_remaining.minus_wrap(1))
 	} else {
 		(pipe_loaded.pipe_word, pipe_loaded.pipe_remaining)
 	}

@@ -17,7 +17,7 @@ SoundNoise :: {}.{
 	noise_advance_phase : U16, U32, U16, Bool, U64 -> SoundTypes.NoisePhase
 	noise_advance_phase = |sound4_cnth, frequency_timer, lfsr, output_high, elapsed_cycles| {
 		if elapsed_cycles < frequency_timer.to_u64() {
-			return { frequency_timer: frequency_timer - elapsed_cycles.to_u32_wrap(), lfsr, output_high }
+			return { frequency_timer: frequency_timer.minus_wrap(elapsed_cycles.to_u32_wrap()), lfsr, output_high }
 		}
 		step_cycles = noise_step_cycles(sound4_cnth).to_u64()
 		remaining = if frequency_timer == 0 { # Upon call if we see 0
@@ -26,10 +26,10 @@ SoundNoise :: {}.{
 			frequency_timer.to_u64()
 		}
 		if elapsed_cycles < remaining {
-			return { frequency_timer: (remaining - elapsed_cycles).to_u32_wrap(), lfsr, output_high }
+			return { frequency_timer: (remaining.minus_wrap(elapsed_cycles)).to_u32_wrap(), lfsr, output_high }
 		}
 
-		extra = elapsed_cycles - remaining
+		extra = elapsed_cycles.minus_wrap(remaining)
 		steps = 1 + extra // step_cycles
 		initial = { lfsr, output_high }
 		short_mode = Bits.get_ith_bit_u16_certain(sound4_cnth, 3)

@@ -655,7 +655,7 @@ data_processing_lsl_by_register = |rm_val, rs_val, c_flag| {
 	if tmp == 0 {
 		{ val: rm_val, carry: c_flag }
 	} else if tmp < 32 {
-		{ val: U32.shl_wrap(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, 32 - tmp) }
+		{ val: U32.shl_wrap(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, (32.U8).minus_wrap(tmp)) }
 	} else if tmp == 32 {
 		{ val: 0, carry: Bits.get_ith_bit_u32_certain(rm_val, 0) }
 	} else {
@@ -688,7 +688,7 @@ data_processing_lsr_by_immediate = |rm_val, shift_imm| {
 	if shift_imm == 0 {
 		{ val: 0, carry: Bits.get_ith_bit_u32_certain(rm_val, 31) }
 	} else {
-		{ val: U32.shr_wrap(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm - 1) }
+		{ val: U32.shr_wrap(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm.minus_wrap(1)) }
 	}
 }
 
@@ -698,7 +698,7 @@ data_processing_lsr_by_register = |rm_val, rs_val, c_flag| {
 	if tmp == 0 {
 		{ val: rm_val, carry: c_flag }
 	} else if tmp < 32 {
-		{ val: U32.shr_wrap(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, tmp - 1) }
+		{ val: U32.shr_wrap(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, tmp.minus_wrap(1)) }
 	} else if tmp == 32 {
 		{ val: 0, carry: Bits.get_ith_bit_u32_certain(rm_val, 31) }
 	} else {
@@ -716,7 +716,7 @@ data_processing_asr_by_immediate = |rm_val, shift_imm| {
 			{ val: 0xFFFFFFFF, carry: Bool.True }
 		}
 	} else {
-		{ val: Bits.arithmetic_shift_right(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm - 1) }
+		{ val: Bits.arithmetic_shift_right(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm.minus_wrap(1)) }
 	}
 }
 
@@ -726,7 +726,7 @@ data_processing_asr_by_register = |rm_val, rs_val, c_flag| {
 	if tmp == 0 {
 		{ val: rm_val, carry: c_flag }
 	} else if tmp < 32 {
-		{ val: Bits.arithmetic_shift_right(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, tmp - 1) }
+		{ val: Bits.arithmetic_shift_right(rm_val, tmp), carry: Bits.get_ith_bit_u32_certain(rm_val, tmp.minus_wrap(1)) }
 	} else {
 		if !Bits.get_ith_bit_u32_certain(rm_val, 31) {
 			{ val: 0, carry: Bool.False }
@@ -752,7 +752,7 @@ data_processing_ror_by_immediate = |rm_val, shift_imm, c_flag| {
 	if shift_imm == 0 {
 		data_processing_rrx(rm_val, c_flag)
 	} else {
-		{ val: Bits.rotate_right_u32(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm - 1) }
+		{ val: Bits.rotate_right_u32(rm_val, shift_imm), carry: Bits.get_ith_bit_u32_certain(rm_val, shift_imm.minus_wrap(1)) }
 	}
 }
 
@@ -767,7 +767,7 @@ data_processing_ror_by_register = |rm_val, rs_val, c_flag| {
 		} else {
 			{
 				val: Bits.rotate_right_u32(rm_val, tmp),
-				carry: Bits.get_ith_bit_u32_certain(rm_val, tmp - 1),
+				carry: Bits.get_ith_bit_u32_certain(rm_val, tmp.minus_wrap(1)),
 			}
 		}
 	}
@@ -1948,7 +1948,7 @@ thumb_push_pop_execute = |op, c| {
 				0x8000
 			} else {
 				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
-					+ (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 15) else 0)
+					|> (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 15) else 0).bitwise_or()
 			}
 			R({
 				core: c,
@@ -1975,7 +1975,7 @@ thumb_push_pop_execute = |op, c| {
 				0x8000
 			} else {
 				Bits.get_seg_of_u16_certain(op, 0, 8).to_u32()
-					+ (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 14) else 0)
+					|> (if (Bits.get_ith_bit_u16_certain(op, 8)) U32.shl_wrap(1, 14) else 0).bitwise_or()
 			}
 			first_reg = gpr_from_low4(U32.count_trailing_zero_bits(mask))
 			raw_start = sp.minus_wrap(span) # might be unaligned

@@ -6,7 +6,7 @@ SoundWave :: {}.{
 	wave_advance_phase = |sound3_cntl, sound3_cntx, phase, elapsed_cycles, wave_ram| {
 		frequency_timer = phase.frequency_timer
 		if elapsed_cycles < frequency_timer.to_u64() {
-			return { ..phase, frequency_timer: frequency_timer - elapsed_cycles.to_u32_wrap() }
+			return { ..phase, frequency_timer: frequency_timer.minus_wrap(elapsed_cycles.to_u32_wrap()) }
 		}
 
 		freq = Bits.get_seg_of_u16_certain(sound3_cntx, 0, 11)
@@ -17,9 +17,9 @@ SoundWave :: {}.{
 		} else {
 			frequency_timer.to_u64()
 		}
-		if (elapsed_cycles < remaining) return { ..phase, frequency_timer: (remaining - elapsed_cycles).to_u32_wrap() }
+		if (elapsed_cycles < remaining) return { ..phase, frequency_timer: (remaining.minus_wrap(elapsed_cycles)).to_u32_wrap() }
 
-		extra = elapsed_cycles - remaining
+		extra = elapsed_cycles.minus_wrap(remaining)
 		steps = 1 + extra // step_cycles
 		# As of now we assume bit 6 of sound3_cntl does not reflect live status of the wave RAM
 		# during duo banks mode; at least according to Jakly on 3DS it does not.
