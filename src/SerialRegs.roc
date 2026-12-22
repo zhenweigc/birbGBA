@@ -151,7 +151,6 @@ SerialRegs :: {
 		match addr {
 			0x120 | 0x124 | 0x128 | 0x134 | 0x140 | 0x150 | 0x154 | 0x158 => {
 				firstRead = read16(rgs, addr)?
-				low = firstRead.val.to_u32()
 				secondRead = read16(
 					match firstRead.reg {
 						Unchanged => rgs
@@ -160,7 +159,7 @@ SerialRegs :: {
 					addr.plus_wrap(2),
 				)?
 				Ok({
-					val: low + secondRead.val.to_u32().shl_wrap(16),
+					val: Bits.combine_u16(firstRead.val, secondRead.val),
 					reg: match secondRead.reg {
 						Unchanged => firstRead.reg
 						x => x

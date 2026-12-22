@@ -38,6 +38,9 @@ Bits :: {}.{
 	replace_masked_u32 : U32, U32, U32 -> U32
 	replace_masked_u32 = |old, mask, value| replace_masked(old, mask, value)
 
+	combine_u16 : U16, U16 -> U32
+	combine_u16 = |lo, hi| lo.to_u32().bitwise_or(hi.to_u32().shl_wrap(16))
+
 	replace_byte : U16, Bool, U8 -> U16
 	replace_byte = |old_val, isHi, incoming_val| {
 		if isHi {

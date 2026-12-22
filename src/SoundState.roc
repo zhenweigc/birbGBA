@@ -498,11 +498,8 @@ SoundState :: {
 	read32 : SoundState, U32 -> Try(U32, [UnsupportedIORegOffset(U32), OutOfBounds])
 	read32 = |rgs, addr| {
 		match addr {
-			0x60 | 0x64 | 0x68 | 0x6C | 0x70 | 0x74 | 0x78 | 0x7C | 0x80 | 0x84 | 0x88 | 0x8C | 0x90 | 0x94 | 0x98 | 0x9c => {
-				low = read16(rgs, addr)?.to_u32()
-				hi = read16(rgs, addr.plus_wrap(2))?.to_u32().shl_wrap(16)
-				Ok(low + hi)
-			}
+			0x60 | 0x64 | 0x68 | 0x6C | 0x70 | 0x74 | 0x78 | 0x7C | 0x80 | 0x84 | 0x88 | 0x8C | 0x90 | 0x94 | 0x98 | 0x9c =>
+				Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
 	}

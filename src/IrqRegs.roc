@@ -57,11 +57,8 @@ IrqRegs :: {
 	read32 : IrqRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32)])
 	read32 = |rgs, addr| {
 		match addr {
-			0x200 | 0x208 => {
-				low = read16(rgs, addr)?.to_u32()
-				hi = read16(rgs, addr.plus_wrap(2))?.to_u32().shl_wrap(16)
-				Ok(low + hi)
-			}
+			0x200 | 0x208 =>
+				Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
 	}

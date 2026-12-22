@@ -460,8 +460,8 @@ DmaRegs :: {
 						or is_fifo_dma(reg.cnt_h, selection) {
 						new_dest
 					} else {
-						reg.dad_h.to_u32().shl_wrap(16)
-							+ reg.dad_l.to_u32().bitwise_and(if (width == 4) 0xFFFFFFFC else 0xFFFFFFFE)
+						Bits.combine_u16(reg.dad_l, reg.dad_h)
+							.bitwise_and(if (width == 4) 0xFFFFFFFC else 0xFFFFFFFE)
 					},
 					remaining: if is_fifo_dma(reg.cnt_h, selection) {
 						4
@@ -607,8 +607,6 @@ read32 = |rgs, addr| {
 write_cnt_h : DMAReg, U16, U32 -> DMAReg
 write_cnt_h = |reg, new_cnt_h, zero_count| {
 	# a value of zero is treated as max length, 0x4000/0x10000h
-	combine_u16 : U16, U16 -> U32
-	combine_u16 = |lo, hi| lo.to_u32() + hi.to_u32().shl_wrap(16)
 	b1 = if (Bits.get_ith_bit_u16_certain(reg.cnt_h, 15)) 1.U8 else 0
 	b0 = if (Bits.get_ith_bit_u16_certain(new_cnt_h, 15)) 1.U8 else 0
 	combined = b1.shl_wrap(1) + b0
@@ -617,8 +615,8 @@ write_cnt_h = |reg, new_cnt_h, zero_count| {
 		1 => {
 			..reg,
 			cnt_h: new_cnt_h,
-			source_addr: combine_u16(reg.sad_l, reg.sad_h),
-			dest_addr: combine_u16(reg.dad_l, reg.dad_h),
+			source_addr: Bits.combine_u16(reg.sad_l, reg.sad_h),
+			dest_addr: Bits.combine_u16(reg.dad_l, reg.dad_h),
 			remaining: if (reg.cnt_l != 0) reg.cnt_l.to_u32() else zero_count,
 			phase: if (new_cnt_h.bitwise_and(0b11_0000_0000_0000) == 0) Pending else Waiting,
 			ready_at: None,

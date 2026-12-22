@@ -79,11 +79,8 @@ TimerRegs :: {
 	read32 : TimerRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32)])
 	read32 = |rgs, addr| {
 		match addr {
-			0x100 | 0x104 | 0x108 | 0x10C => {
-				low = read16(rgs, addr)?.to_u32()
-				hi = read16(rgs, addr.plus_wrap(2))?.to_u32().shl_wrap(16)
-				Ok(low + hi)
-			}
+			0x100 | 0x104 | 0x108 | 0x10C =>
+				Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
 	}

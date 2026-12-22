@@ -568,7 +568,7 @@ Bus := {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
 						(after_lo, lo) = EEPROM.read16(chip)?
 						(after_hi, hi) = EEPROM.read16(after_lo)?
-						word = hi.to_u32().shl_wrap(16).bitwise_or(lo.to_u32())
+						word = Bits.combine_u16(lo, hi)
 						(word, U32.highest, Updated(Box.box({ ..bus, save: EEPROM(after_hi) })), Unchanged)
 					}
 					_ => {
@@ -956,7 +956,7 @@ read_gamepak_rom = |rom, addr, width, source| {
 			} else {
 				lo = read_gamepak16(rom, offset)?
 				hi = read_gamepak16(rom, (offset + 2).mod_by(0x2000000))?
-				hi.to_u32().shl_wrap(16).bitwise_or(lo.to_u32())
+				Bits.combine_u16(lo, hi)
 			}
 		}
 	}
