@@ -131,7 +131,7 @@ KeyRegs :: { keyinput : U16, keycnt : U16, last_irq_pressed : [None, Some(U16)] 
 	write32 = |rgs, addr, val| {
 		hi = val.shr_wrap(16).to_u16_wrap()
 		match addr {
-			0x130 => write16(write16(rgs, 0x130, 0)?, 0x132, hi)
+			0x130 => write16(rgs, 0x132, hi)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
 	}

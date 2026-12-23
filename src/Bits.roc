@@ -44,9 +44,9 @@ Bits :: {}.{
 	replace_byte : U16, Bool, U8 -> U16
 	replace_byte = |old_val, isHi, incoming_val| {
 		if isHi {
-			incoming_val.to_u16().shl_wrap(8) + old_val.bitwise_and(0b0000_0000_1111_1111)
+			incoming_val.to_u16().shl_wrap(8).bitwise_or(old_val.bitwise_and(0b1111_1111))
 		} else {
-			incoming_val.to_u16() + old_val.bitwise_and(0b1111_1111_0000_0000)
+			incoming_val.to_u16().bitwise_or(old_val.bitwise_and(0b1111_1111_0000_0000))
 		}
 	}
 

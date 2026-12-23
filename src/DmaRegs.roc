@@ -37,167 +37,65 @@ DmaRegs :: {
 
 	read_bus8 : DmaRegs, U32 -> Try({ val : U8, device_mask : U8 }, [UnsupportedIORegOffset(U32)])
 	read_bus8 = |rgs, addr| {
-		match addr {
-			offset if (offset >= 0xB0 and offset < 0xB8)
-				or (offset >= 0xBC and offset < 0xC4)
-				or (offset >= 0xC8 and offset < 0xD0)
-				or (offset >= 0xD4 and offset < 0xDC)
-				or (offset >= 0xE0 and offset < 0x100) => Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read8(rgs, addr)?, device_mask: U8.highest })
-		}
+		shift = addr.to_u8_wrap().bitwise_and(0b11).times_wrap(8)
+		{ val, device_mask } = read_bus_word(rgs, addr)?
+		Ok({ val: val.shr_wrap(shift).to_u8_wrap(), device_mask: device_mask.shr_wrap(shift).to_u8_wrap() })
 	}
 
 	read_bus16 : DmaRegs, U32 -> Try({ val : U16, device_mask : U16 }, [UnsupportedIORegOffset(U32)])
 	read_bus16 = |rgs, addr| {
-		match addr {
-			offset if ((offset >= 0xB0 and offset < 0xB8)
-				or (offset >= 0xBC and offset < 0xC4)
-				or (offset >= 0xC8 and offset < 0xD0)
-				or (offset >= 0xD4 and offset < 0xDC)
-				or (offset >= 0xE0 and offset < 0x100)) and offset.mod_by(2) == 0 => Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read16(rgs, addr)?, device_mask: U16.highest })
+		if addr.mod_by(2) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			shift = addr.to_u8_wrap().bitwise_and(0b10).times_wrap(8)
+			{ val, device_mask } = read_bus_word(rgs, addr)?
+			Ok({ val: val.shr_wrap(shift).to_u16_wrap(), device_mask: device_mask.shr_wrap(shift).to_u16_wrap() })
 		}
 	}
 
 	read_bus32 : DmaRegs, U32 -> Try({ val : U32, device_mask : U32 }, [UnsupportedIORegOffset(U32)])
 	read_bus32 = |rgs, addr| {
-		match addr {
-			offset if ((offset >= 0xB0 and offset < 0xB8)
-				or (offset >= 0xBC and offset < 0xC4)
-				or (offset >= 0xC8 and offset < 0xD0)
-				or (offset >= 0xD4 and offset < 0xDC)
-				or (offset >= 0xE0 and offset < 0x100)) and offset.mod_by(4) == 0 => Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read32(rgs, addr)?, device_mask: U32.highest })
+		if addr.mod_by(4) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			read_bus_word(rgs, addr)
 		}
 	}
 
 	write8 : DmaRegs, U32, U8 -> Try(DmaRegs, [UnsupportedIORegOffset(U32)])
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
-		match addr {
-			0x0B0 | 0x0B1 => {
-				old_val = rgs.dma0.sad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xB0, adjusted_val)
-			}
-			0x0B2 | 0x0B3 => {
-				old_val = rgs.dma0.sad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xB2, adjusted_val)
-			}
-			0x0B4 | 0x0B5 => {
-				old_val = rgs.dma0.dad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xB4, adjusted_val)
-			}
-			0x0B6 | 0x0B7 => {
-				old_val = rgs.dma0.dad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xB6, adjusted_val)
-			}
-			0x0B8 | 0x0B9 => {
-				old_val = rgs.dma0.cnt_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xB8, adjusted_val)
-			}
-			0x0BA | 0x0BB => {
-				old_val = rgs.dma0.cnt_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xBA, adjusted_val)
-			}
-			0x0BC | 0x0BD => {
-				old_val = rgs.dma1.sad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xBC, adjusted_val)
-			}
-			0x0BE | 0x0BF => {
-				old_val = rgs.dma1.sad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xBE, adjusted_val)
-			}
-			0x0C0 | 0x0C1 => {
-				old_val = rgs.dma1.dad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC0, adjusted_val)
-			}
-			0x0C2 | 0x0C3 => {
-				old_val = rgs.dma1.dad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC2, adjusted_val)
-			}
-			0x0C4 | 0x0C5 => {
-				old_val = rgs.dma1.cnt_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC4, adjusted_val)
-			}
-			0x0C6 | 0x0C7 => {
-				old_val = rgs.dma1.cnt_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC6, adjusted_val)
-			}
-			0x0C8 | 0x0C9 => {
-				old_val = rgs.dma2.sad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC8, adjusted_val)
-			}
-			0x0CA | 0x0CB => {
-				old_val = rgs.dma2.sad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xCA, adjusted_val)
-			}
-			0x0CC | 0x0CD => {
-				old_val = rgs.dma2.dad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xCC, adjusted_val)
-			}
-			0x0CE | 0x0CF => {
-				old_val = rgs.dma2.dad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xCE, adjusted_val)
-			}
-			0x0D0 | 0x0D1 => {
-				old_val = rgs.dma2.cnt_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xD0, adjusted_val)
-			}
-			0x0D2 | 0x0D3 => {
-				old_val = rgs.dma2.cnt_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xD2, adjusted_val)
-			}
-			0x0D4 | 0x0D5 => {
-				old_val = rgs.dma3.sad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xD4, adjusted_val)
-			}
-			0x0D6 | 0x0D7 => {
-				old_val = rgs.dma3.sad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xD6, adjusted_val)
-			}
-			0x0D8 | 0x0D9 => {
-				old_val = rgs.dma3.dad_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xD8, adjusted_val)
-			}
-			0x0DA | 0x0DB => {
-				old_val = rgs.dma3.dad_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xDA, adjusted_val)
-			}
-			0x0DC | 0x0DD => {
-				old_val = rgs.dma3.cnt_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xDC, adjusted_val)
-			}
-			0x0DE | 0x0DF => {
-				old_val = rgs.dma3.cnt_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xDE, adjusted_val)
-			}
-			offset if offset >= 0x0E0 and offset <= 0x0FF => Ok(rgs)
-			_ => Err(UnsupportedIORegOffset(addr))
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		old_val = match aligned_addr {
+			0x0B0 => rgs.dma0.sad_l
+			0x0B2 => rgs.dma0.sad_h
+			0x0B4 => rgs.dma0.dad_l
+			0x0B6 => rgs.dma0.dad_h
+			0x0B8 => rgs.dma0.cnt_l
+			0x0BA => rgs.dma0.cnt_h
+			0x0BC => rgs.dma1.sad_l
+			0x0BE => rgs.dma1.sad_h
+			0x0C0 => rgs.dma1.dad_l
+			0x0C2 => rgs.dma1.dad_h
+			0x0C4 => rgs.dma1.cnt_l
+			0x0C6 => rgs.dma1.cnt_h
+			0x0C8 => rgs.dma2.sad_l
+			0x0CA => rgs.dma2.sad_h
+			0x0CC => rgs.dma2.dad_l
+			0x0CE => rgs.dma2.dad_h
+			0x0D0 => rgs.dma2.cnt_l
+			0x0D2 => rgs.dma2.cnt_h
+			0x0D4 => rgs.dma3.sad_l
+			0x0D6 => rgs.dma3.sad_h
+			0x0D8 => rgs.dma3.dad_l
+			0x0DA => rgs.dma3.dad_h
+			0x0DC => rgs.dma3.cnt_l
+			0x0DE => rgs.dma3.cnt_h
+			offset if offset >= 0x0E0 and offset <= 0x0FF => return Ok(rgs)
+			_ => return Err(UnsupportedIORegOffset(addr))
 		}
+		adjusted_val = Bits.replace_byte(old_val, isHi, val)
+		write16(rgs, aligned_addr, adjusted_val)
 	}
 
 	write16 : DmaRegs, U32, U16 -> Try(DmaRegs, [UnsupportedIORegOffset(U32)])
@@ -236,20 +134,25 @@ DmaRegs :: {
 	write32 = |rgs, addr, val| {
 		lo = val.to_u16_wrap()
 		hi = val.shr_wrap(16).to_u16_wrap()
+		write_pair : U32 -> Try(DmaRegs, [UnsupportedIORegOffset(U32)])
+		write_pair = |base_addr| {
+			write16(write16(rgs, base_addr, lo)?, base_addr.plus_wrap(2), hi)
+		}
 		match addr {
-			0x0B0 => write16(write16(rgs, 0x0B0, lo)?, 0x00B2, hi)
-			0x0B4 => write16(write16(rgs, 0x0B4, lo)?, 0x00B6, hi)
-			0x0B8 => write16(write16(rgs, 0x0B8, lo)?, 0x00BA, hi)
-			0x0BC => write16(write16(rgs, 0x0BC, lo)?, 0x00BE, hi)
-			0x0C0 => write16(write16(rgs, 0x0C0, lo)?, 0x00C2, hi)
-			0x0C4 => write16(write16(rgs, 0x0C4, lo)?, 0x0C6, hi)
-			0x0C8 => write16(write16(rgs, 0x0C8, lo)?, 0x0CA, hi)
-			0x0CC => write16(write16(rgs, 0x0CC, lo)?, 0x0CE, hi)
-			0x0D0 => write16(write16(rgs, 0x0D0, lo)?, 0x0D2, hi)
-			0x0D4 => write16(write16(rgs, 0x0D4, lo)?, 0x0D6, hi)
-			0x0D8 => write16(write16(rgs, 0x0D8, lo)?, 0x0DA, hi)
-			0x0DC => write16(write16(rgs, 0x0DC, lo)?, 0x0DE, hi)
-			offset if offset >= 0x0E0 and offset <= 0x0FC and offset.mod_by(4) == 0 => Ok(rgs)
+			0xB0 => write_pair(0xB0)
+			0xB4 => write_pair(0xB4)
+			0xB8 => write_pair(0xB8)
+			0xBC => write_pair(0xBC)
+			0xC0 => write_pair(0xC0)
+			0xC4 => write_pair(0xC4)
+			0xC8 => write_pair(0xC8)
+			0xCC => write_pair(0xCC)
+			0xD0 => write_pair(0xD0)
+			0xD4 => write_pair(0xD4)
+			0xD8 => write_pair(0xD8)
+			0xDC => write_pair(0xDC)
+			offset if offset >= 0x0E0 and offset <= 0x0FC and offset.mod_by(4) == 0 =>
+				Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
 	}
@@ -529,20 +432,14 @@ DmaRegs :: {
 
 	set_data_latch : DmaRegs, U8, U32 -> Try(DmaRegs, [DMAInvalidSelection])
 	set_data_latch = |rgs, selection, val| {
-		reg = match selection {
-			0 => rgs.dma0
-			1 => rgs.dma1
-			2 => rgs.dma2
-			3 => rgs.dma3
+		updated = match selection {
+			0 => { ..rgs, dma0: { ..rgs.dma0, data_latch: val } }
+			1 => { ..rgs, dma1: { ..rgs.dma1, data_latch: val } }
+			2 => { ..rgs, dma2: { ..rgs.dma2, data_latch: val } }
+			3 => { ..rgs, dma3: { ..rgs.dma3, data_latch: val } }
 			_ => return Err(DMAInvalidSelection)
 		}
-		new_reg = { ..reg, data_latch: val }
-		match selection {
-			0 => Ok({ ..rgs, dma0: new_reg, open_bus_latch: val })
-			1 => Ok({ ..rgs, dma1: new_reg, open_bus_latch: val })
-			2 => Ok({ ..rgs, dma2: new_reg, open_bus_latch: val })
-			_ => Ok({ ..rgs, dma3: new_reg, open_bus_latch: val })
-		}
+		Ok({ ..updated, open_bus_latch: val })
 	}
 }
 
@@ -565,54 +462,27 @@ dma_init = || {
 	}
 }
 
-read8 : DmaRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32)])
-read8 = |rgs, addr| {
+read_bus_word : DmaRegs, U32 -> Try({ val : U32, device_mask : U32 }, [UnsupportedIORegOffset(U32)])
+read_bus_word = |rgs, raw_addr| {
+	addr = raw_addr.bitwise_and(0xFFFF_FFFC)
 	match addr {
-		0x0B8 | 0x0B9 | 0x0C4 | 0x0C5 | 0x0D0 | 0x0D1 | 0x0DC | 0x0DD => Ok(0)
-		0x0BA => Ok(rgs.dma0.cnt_h.to_u8_wrap())
-		0x0BB => Ok(rgs.dma0.cnt_h.shr_wrap(8).to_u8_wrap())
-		0x0C6 => Ok(rgs.dma1.cnt_h.to_u8_wrap())
-		0x0C7 => Ok(rgs.dma1.cnt_h.shr_wrap(8).to_u8_wrap())
-		0x0D2 => Ok(rgs.dma2.cnt_h.to_u8_wrap())
-		0x0D3 => Ok(rgs.dma2.cnt_h.shr_wrap(8).to_u8_wrap())
-		0x0DE => Ok(rgs.dma3.cnt_h.to_u8_wrap())
-		0x0DF => Ok(rgs.dma3.cnt_h.shr_wrap(8).to_u8_wrap())
-		_ => Err(UnsupportedIORegOffset(addr))
-	}
-}
-
-read16 : DmaRegs, U32 -> Try(U16, [UnsupportedIORegOffset(U32)])
-read16 = |rgs, addr| {
-	match addr {
-		0x0B8 | 0x0C4 | 0x0D0 | 0x0DC => Ok(0)
-		0x0BA => Ok(rgs.dma0.cnt_h)
-		0x0C6 => Ok(rgs.dma1.cnt_h)
-		0x0D2 => Ok(rgs.dma2.cnt_h)
-		0x0DE => Ok(rgs.dma3.cnt_h)
-		_ => Err(UnsupportedIORegOffset(addr))
-	}
-}
-
-read32 : DmaRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32)])
-read32 = |rgs, addr| {
-	match addr {
-		0x0B8 => Ok(rgs.dma0.cnt_h.to_u32().shl_wrap(16))
-		0x0C4 => Ok(rgs.dma1.cnt_h.to_u32().shl_wrap(16))
-		0x0D0 => Ok(rgs.dma2.cnt_h.to_u32().shl_wrap(16))
-		0x0DC => Ok(rgs.dma3.cnt_h.to_u32().shl_wrap(16))
-		_ => Err(UnsupportedIORegOffset(addr))
+		0xB8 => Ok({ val: Bits.combine_u16(0, rgs.dma0.cnt_h), device_mask: U32.highest })
+		0xC4 => Ok({ val: Bits.combine_u16(0, rgs.dma1.cnt_h), device_mask: U32.highest })
+		0xD0 => Ok({ val: Bits.combine_u16(0, rgs.dma2.cnt_h), device_mask: U32.highest })
+		0xDC => Ok({ val: Bits.combine_u16(0, rgs.dma3.cnt_h), device_mask: U32.highest })
+		offset if (offset >= 0xB0 and offset < 0x100) => Ok({ val: 0, device_mask: 0 })
+		_ => Err(UnsupportedIORegOffset(raw_addr))
 	}
 }
 
 write_cnt_h : DMAReg, U16, U32 -> DMAReg
 write_cnt_h = |reg, new_cnt_h, zero_count| {
 	# a value of zero is treated as max length, 0x4000/0x10000h
-	b1 = if (Bits.get_ith_bit_u16_certain(reg.cnt_h, 15)) 1.U8 else 0
-	b0 = if (Bits.get_ith_bit_u16_certain(new_cnt_h, 15)) 1.U8 else 0
-	combined = b1.shl_wrap(1) + b0
-	match combined {
-		0 | 2 => { ..reg, cnt_h: new_cnt_h, phase: Disabled, ready_at: None }
-		1 => {
+	was_enabled = Bits.get_ith_bit_u16_certain(reg.cnt_h, 15)
+	is_enabled = Bits.get_ith_bit_u16_certain(new_cnt_h, 15)
+	match (was_enabled, is_enabled) {
+		(_, False) => { ..reg, cnt_h: new_cnt_h, phase: Disabled, ready_at: None }
+		(False, True) => {
 			..reg,
 			cnt_h: new_cnt_h,
 			source_addr: Bits.combine_u16(reg.sad_l, reg.sad_h),
@@ -622,7 +492,7 @@ write_cnt_h = |reg, new_cnt_h, zero_count| {
 			ready_at: None,
 			first_unit: True,
 		}
-		_ => { ..reg, cnt_h: new_cnt_h }
+		(True, True) => { ..reg, cnt_h: new_cnt_h }
 	}
 }
 

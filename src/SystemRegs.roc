@@ -29,11 +29,7 @@ SystemRegs :: {
 		match addr {
 			0x204 => Ok(rgs.waitcnt)
 			0x206 => Ok(0)
-			0x300 => {
-				lo = read8(rgs, 0x300)?.to_u16()
-				hi = read8(rgs, 0x301)?.to_u16().shl_wrap(8)
-				Ok(lo + hi)
-			}
+			0x300 => Ok(rgs.postflg.to_u16())
 			0x302 => Ok(0)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
@@ -98,9 +94,9 @@ SystemRegs :: {
 	write32 = |rgs, addr, val| {
 		lo = val.to_u16_wrap()
 		match addr {
-			0x204 => write16(write16(rgs, 0x204, lo)?, 0x206, 0)
+			0x204 => write16(rgs, 0x204, lo)
 			offset if offset >= 0x20C and offset < 0x300 => Ok(rgs)
-			0x300 => write16(write16(rgs, 0x300, lo)?, 0x302, 0)
+			0x300 => write16(rgs, 0x300, lo)
 			offset if offset >= 0x302 and offset < 0x800 => Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}

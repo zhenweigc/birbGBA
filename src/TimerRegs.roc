@@ -40,126 +40,79 @@ TimerRegs :: {
 
 	read8 : TimerRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32)])
 	read8 = |rgs, addr| {
-		match addr {
-			0x100 => Ok(rgs.timer0.counter.to_u8_wrap())
-			0x101 => Ok(rgs.timer0.counter.shr_wrap(8).to_u8_wrap())
-			0x102 => Ok(rgs.timer0.control.to_u8_wrap())
-			0x103 => Ok(rgs.timer0.control.shr_wrap(8).to_u8_wrap())
-			0x104 => Ok(rgs.timer1.counter.to_u8_wrap())
-			0x105 => Ok(rgs.timer1.counter.shr_wrap(8).to_u8_wrap())
-			0x106 => Ok(rgs.timer1.control.to_u8_wrap())
-			0x107 => Ok(rgs.timer1.control.shr_wrap(8).to_u8_wrap())
-			0x108 => Ok(rgs.timer2.counter.to_u8_wrap())
-			0x109 => Ok(rgs.timer2.counter.shr_wrap(8).to_u8_wrap())
-			0x10A => Ok(rgs.timer2.control.to_u8_wrap())
-			0x10B => Ok(rgs.timer2.control.shr_wrap(8).to_u8_wrap())
-			0x10C => Ok(rgs.timer3.counter.to_u8_wrap())
-			0x10D => Ok(rgs.timer3.counter.shr_wrap(8).to_u8_wrap())
-			0x10E => Ok(rgs.timer3.control.to_u8_wrap())
-			0x10F => Ok(rgs.timer3.control.shr_wrap(8).to_u8_wrap())
-			_ => Err(UnsupportedIORegOffset(addr))
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		shift = addr.to_u8_wrap().bitwise_and(0b1).times_wrap(8)
+		match read16(rgs, aligned_addr) {
+			Ok(val) => Ok(val.shr_wrap(shift).to_u8_wrap())
+			Err(_) => Err(UnsupportedIORegOffset(addr))
 		}
 	}
 
 	read16 : TimerRegs, U32 -> Try(U16, [UnsupportedIORegOffset(U32)])
 	read16 = |rgs, addr| {
-		match addr {
-			0x100 => Ok(rgs.timer0.counter)
-			0x102 => Ok(rgs.timer0.control)
-			0x104 => Ok(rgs.timer1.counter)
-			0x106 => Ok(rgs.timer1.control)
-			0x108 => Ok(rgs.timer2.counter)
-			0x10A => Ok(rgs.timer2.control)
-			0x10C => Ok(rgs.timer3.counter)
-			0x10E => Ok(rgs.timer3.control)
-			_ => Err(UnsupportedIORegOffset(addr))
+		if addr < 0x100 or addr >= 0x110 or addr.mod_by(2) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			match addr {
+				0x100 => Ok(rgs.timer0.counter)
+				0x102 => Ok(rgs.timer0.control)
+				0x104 => Ok(rgs.timer1.counter)
+				0x106 => Ok(rgs.timer1.control)
+				0x108 => Ok(rgs.timer2.counter)
+				0x10A => Ok(rgs.timer2.control)
+				0x10C => Ok(rgs.timer3.counter)
+				_ => Ok(rgs.timer3.control)
+			}
 		}
 	}
 
 	read32 : TimerRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32)])
 	read32 = |rgs, addr| {
-		match addr {
-			0x100 | 0x104 | 0x108 | 0x10C =>
-				Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
-			_ => Err(UnsupportedIORegOffset(addr))
+		if addr < 0x100 or addr >= 0x110 or addr.mod_by(4) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
 		}
 	}
 
 	write8 : TimerRegs, U32, U8 -> Try(TimerRegs, [UnsupportedIORegOffset(U32)])
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
-		match addr {
-			0x100 | 0x101 => {
-				old_val = match rgs.timer0.pending_reload {
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		old_val = match aligned_addr {
+			0x100 => {
+				match rgs.timer0.pending_reload {
 					None => rgs.timer0.reload
 					Pending(x) => x.value
 				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x100, adjusted_val)
 			}
-			0x102 => {
-				old_val = match rgs.timer0.pending_control {
-					None => rgs.timer0.control
-					Pending(x) => x.value
-				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x102, adjusted_val)
+			0x102 | 0x106 | 0x10A | 0x10E => {
+				if (isHi) return Ok(rgs)
+				0 # You cannot write into higher byte of this addr anyway
 			}
-			0x103 => Ok(rgs)
-			0x104 | 0x105 => {
-				old_val = match rgs.timer1.pending_reload {
+			0x104 => {
+				match rgs.timer1.pending_reload {
 					None => rgs.timer1.reload
 					Pending(x) => x.value
 				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x104, adjusted_val)
 			}
-			0x106 => {
-				old_val = match rgs.timer1.pending_control {
-					None => rgs.timer1.control
-					Pending(x) => x.value
-				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x106, adjusted_val)
-			}
-			0x107 => Ok(rgs)
-			0x108 | 0x109 => {
-				old_val = match rgs.timer2.pending_reload {
+			0x108 => {
+				match rgs.timer2.pending_reload {
 					None => rgs.timer2.reload
 					Pending(x) => x.value
 				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x108, adjusted_val)
 			}
-			0x10A => {
-				old_val = match rgs.timer2.pending_control {
-					None => rgs.timer2.control
-					Pending(x) => x.value
-				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x10A, adjusted_val)
-			}
-			0x10B => Ok(rgs)
-			0x10C | 0x10D => {
-				old_val = match rgs.timer3.pending_reload {
+			0x10C => {
+				match rgs.timer3.pending_reload {
 					None => rgs.timer3.reload
 					Pending(x) => x.value
 				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x10C, adjusted_val)
 			}
-			0x10E => {
-				old_val = match rgs.timer3.pending_control {
-					None => rgs.timer3.control
-					Pending(x) => x.value
-				}
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x10E, adjusted_val)
-			}
-			0x10F => Ok(rgs)
-			offset if offset >= 0x110 and offset <= 0x11F => Ok(rgs)
-			_ => Err(UnsupportedIORegOffset(addr))
+			offset if offset >= 0x110 and offset <= 0x11F => return Ok(rgs)
+			_ => return Err(UnsupportedIORegOffset(addr))
 		}
+		adjusted_val = Bits.replace_byte(old_val, isHi, val)
+		write16(rgs, aligned_addr, adjusted_val)
 	}
 
 	write16 : TimerRegs, U32, U16 -> Try(TimerRegs, [UnsupportedIORegOffset(U32)])

@@ -66,24 +66,16 @@ IrqRegs :: {
 	write8 : IrqRegs, U32, U8 -> Try(IrqRegs, [UnsupportedIORegOffset(U32)])
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
-		match addr {
-			0x200 | 0x201 => {
-				old_val = rgs.interrupt_enables
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x200, adjusted_val)
-			}
-			0x202 | 0x203 => {
-				adjusted_val = Bits.replace_byte(0, isHi, val)
-				write16(rgs, 0x202, adjusted_val)
-			}
-			0x208 | 0x209 => {
-				old_val = rgs.ime
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x208, adjusted_val)
-			}
-			offset if offset >= 0x20A and offset < 0x20C => Ok(rgs)
-			_ => Err(UnsupportedIORegOffset(addr))
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		old_val = match aligned_addr {
+			0x200 => rgs.interrupt_enables
+			0x202 => 0
+			0x208 => rgs.ime
+			0x20A => return Ok(rgs)
+			_ => return Err(UnsupportedIORegOffset(addr))
 		}
+		adjusted_val = Bits.replace_byte(old_val, isHi, val)
+		write16(rgs, aligned_addr, adjusted_val)
 	}
 
 	write16 : IrqRegs, U32, U16 -> Try(IrqRegs, [UnsupportedIORegOffset(U32)])
@@ -123,7 +115,7 @@ IrqRegs :: {
 		hi = val.shr_wrap(16).to_u16_wrap()
 		match addr {
 			0x200 => write16(write16(rgs, 0x200, lo)?, 0x202, hi)
-			0x208 => write16(write16(rgs, 0x208, lo)?, 0x20A, 0)
+			0x208 => write16(rgs, 0x208, lo)
 			offset if offset >= 0x20A and offset < 0x20C => Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}

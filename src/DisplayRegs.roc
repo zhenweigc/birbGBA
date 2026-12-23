@@ -115,267 +115,86 @@ DisplayRegs :: {
 
 	read_bus8 : DisplayRegs, U32 -> Try({ val : U8, device_mask : U8 }, [UnsupportedIORegOffset(U32)])
 	read_bus8 = |rgs, addr| {
-		match addr {
-			offset if (offset >= 0x10 and offset < 0x48)
-				or (offset >= 0x4c and offset < 0x50)
-				or (offset >= 0x54 and offset < 0x60) =>
-				Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read8(rgs, addr)?, device_mask: U8.highest })
-		}
+		shift = addr.to_u8_wrap().bitwise_and(0b11).times_wrap(8)
+		{ val, device_mask } = read_bus_word(rgs, addr)?
+		Ok({ val: val.shr_wrap(shift).to_u8_wrap(), device_mask: device_mask.shr_wrap(shift).to_u8_wrap() })
 	}
 
 	# The fast and slow paths share this helper so their open-bus masks stay in sync
 	# elsewise passing openbus masking becomes a big hassle
 	read_bus16 : DisplayRegs, U32 -> Try({ val : U16, device_mask : U16 }, [UnsupportedIORegOffset(U32)])
 	read_bus16 = |rgs, addr| {
-		match addr {
-			offset if ((offset >= 0x10 and offset < 0x48)
-				or (offset >= 0x4c and offset < 0x50)
-				or (offset >= 0x54 and offset < 0x60)) and offset.mod_by(2) == 0 =>
-				Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read16(rgs, addr)?, device_mask: U16.highest })
+		if addr.mod_by(2) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			shift = addr.to_u8_wrap().bitwise_and(0b10).times_wrap(8)
+			{ val, device_mask } = read_bus_word(rgs, addr)?
+			Ok({ val: val.shr_wrap(shift).to_u16_wrap(), device_mask: device_mask.shr_wrap(shift).to_u16_wrap() })
 		}
 	}
 
 	read_bus32 : DisplayRegs, U32 -> Try({ val : U32, device_mask : U32 }, [UnsupportedIORegOffset(U32)])
 	read_bus32 = |rgs, addr| {
-		match addr {
-			offset if ((offset >= 0x10 and offset < 0x48)
-				or (offset >= 0x4c and offset < 0x50)
-				or (offset >= 0x54 and offset < 0x60)) and offset.mod_by(4) == 0 =>
-				Ok({ val: 0, device_mask: 0 })
-			_ => Ok({ val: read32(rgs, addr)?, device_mask: U32.highest })
+		if addr.mod_by(4) != 0 {
+			Err(UnsupportedIORegOffset(addr))
+		} else {
+			read_bus_word(rgs, addr)
 		}
 	}
 
 	write8 : DisplayRegs, U32, U8 -> Try(DisplayRegs, [UnsupportedIORegOffset(U32)])
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
-		match addr {
-			0 | 0x1 => {
-				old_val = rgs.dispcnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x0, adjusted_val)
-			}
-			0x002 | 0x003 => {
-				old_val = rgs.green_swap
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x2, adjusted_val)
-			}
-			0x4 => {
-				other_half = read8(rgs, 0x005)?.to_u16()
-				adjusted_val = val.to_u16().bitwise_and(0b11_1000) + Bits.get_seg_of_u16_certain(rgs.dispstat, 0, 3) + Bits.get_seg_of_u16_certain(rgs.dispstat, 6, 2).shl_wrap(6)
-				res = other_half.shl_wrap(8) + adjusted_val
-				if res.shr_wrap(8) == rgs.vcount {
-					Ok({ ..rgs, dispstat: res.bitwise_or(0b100) })
-				} else {
-					Ok({ ..rgs, dispstat: res.bitwise_and(0b1111_1111_1111_1011) })
-				}
-			}
-			0x5 => {
-				other_half = read8(rgs, 0x004)?.to_u16()
-				res = other_half + val.to_u16().shl_wrap(8)
-				if res.shr_wrap(8) == rgs.vcount {
-					Ok({ ..rgs, dispstat: res.bitwise_or(0b100) })
-				} else {
-					Ok({ ..rgs, dispstat: res.bitwise_and(0b1111_1111_1111_1011) })
-				}
-			}
-			0x6 | 0x7 => Ok(rgs) # vcount no write
-			0x008 | 0x009 => {
-				old_val = rgs.bg0cnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x8, adjusted_val)
-			}
-			0x00A | 0x00B => {
-				old_val = rgs.bg1cnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xA, adjusted_val)
-			}
-			0x00C | 0x00D => {
-				old_val = rgs.bg2cnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xC, adjusted_val)
-			}
-			0x00E | 0x00F => {
-				old_val = rgs.bg3cnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0xE, adjusted_val)
-			}
-			0x10 | 0x11 => {
-				old_val = rgs.bg0hofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x10, adjusted_val)
-			}
-			0x12 | 0x13 => {
-				old_val = rgs.bg0vofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x12, adjusted_val)
-			}
-			0x14 | 0x15 => {
-				old_val = rgs.bg1hofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x14, adjusted_val)
-			}
-			0x16 | 0x17 => {
-				old_val = rgs.bg1vofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x16, adjusted_val)
-			}
-			0x18 | 0x19 => {
-				old_val = rgs.bg2hofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x18, adjusted_val)
-			}
-			0x1A | 0x1B => {
-				old_val = rgs.bg2vofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x1A, adjusted_val)
-			}
-			0x1C | 0x1D => {
-				old_val = rgs.bg3hofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x1C, adjusted_val)
-			}
-			0x1E | 0x1F => {
-				old_val = rgs.bg3vofs
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x1E, adjusted_val)
-			}
-			0x20 | 0x21 => {
-				old_val = rgs.bg2pa
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x20, adjusted_val)
-			}
-			0x22 | 0x23 => {
-				old_val = rgs.bg2pb
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x22, adjusted_val)
-			}
-			0x24 | 0x25 => {
-				old_val = rgs.bg2pc
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x24, adjusted_val)
-			}
-			0x26 | 0x27 => {
-				old_val = rgs.bg2pd
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x26, adjusted_val)
-			}
-			0x28 | 0x29 => {
-				old_val = rgs.bg2xl
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x28, adjusted_val)
-			}
-			0x2A | 0x2B => {
-				old_val = rgs.bg2xh
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x2A, adjusted_val)
-			}
-			0x2C | 0x2D => {
-				old_val = rgs.bg2yl
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x2C, adjusted_val)
-			}
-			0x2E | 0x2F => {
-				old_val = rgs.bg2yh
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x2E, adjusted_val)
-			}
-			0x30 | 0x31 => {
-				old_val = rgs.bg3pa
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x30, adjusted_val)
-			}
-			0x32 | 0x33 => {
-				old_val = rgs.bg3pb
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x32, adjusted_val)
-			}
-			0x34 | 0x35 => {
-				old_val = rgs.bg3pc
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x34, adjusted_val)
-			}
-			0x36 | 0x37 => {
-				old_val = rgs.bg3pd
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x36, adjusted_val)
-			}
-			0x38 | 0x39 => {
-				old_val = rgs.bg3xl
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x38, adjusted_val)
-			}
-			0x3A | 0x3B => {
-				old_val = rgs.bg3xh
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x3A, adjusted_val)
-			}
-			0x3C | 0x3D => {
-				old_val = rgs.bg3yl
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x3C, adjusted_val)
-			}
-			0x3E | 0x3F => {
-				old_val = rgs.bg3yh
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x3E, adjusted_val)
-			}
-			0x40 | 0x41 => {
-				old_val = rgs.win0h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x40, adjusted_val)
-			}
-			0x42 | 0x43 => {
-				old_val = rgs.win1h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x42, adjusted_val)
-			}
-			0x44 | 0x45 => {
-				old_val = rgs.win0v
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x44, adjusted_val)
-			}
-			0x46 | 0x47 => {
-				old_val = rgs.win1v
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x46, adjusted_val)
-			}
-			0x48 | 0x49 => {
-				old_val = rgs.winin
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x48, adjusted_val)
-			}
-			0x4A | 0x4B => {
-				old_val = rgs.winout
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x4A, adjusted_val)
-			}
-			0x4C | 0x4D => {
-				old_val = rgs.mosaic
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x4C, adjusted_val)
-			}
-			0x04E | 0x4F => Ok(rgs)
-			0x50 | 0x51 => {
-				old_val = rgs.bldcnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x50, adjusted_val)
-			}
-			0x52 | 0x53 => {
-				old_val = rgs.bldalpha
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x52, adjusted_val)
-			}
-			0x54 | 0x55 => {
-				old_val = rgs.bldy
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x54, adjusted_val)
-			}
-			offset if offset >= 0x56 and offset <= 0x5F => Ok(rgs)
-			_ => Err(UnsupportedIORegOffset(addr))
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		old_val = match aligned_addr {
+			0 => rgs.dispcnt
+			0x2 => rgs.green_swap
+			0x4 => rgs.dispstat
+			0x6 => return Ok(rgs)
+			0x8 => rgs.bg0cnt
+			0xA => rgs.bg1cnt
+			0xC => rgs.bg2cnt
+			0xE => rgs.bg3cnt
+			0x10 => rgs.bg0hofs
+			0x12 => rgs.bg0vofs
+			0x14 => rgs.bg1hofs
+			0x16 => rgs.bg1vofs
+			0x18 => rgs.bg2hofs
+			0x1A => rgs.bg2vofs
+			0x1C => rgs.bg3hofs
+			0x1E => rgs.bg3vofs
+			0x20 => rgs.bg2pa
+			0x22 => rgs.bg2pb
+			0x24 => rgs.bg2pc
+			0x26 => rgs.bg2pd
+			0x28 => rgs.bg2xl
+			0x2A => rgs.bg2xh
+			0x2C => rgs.bg2yl
+			0x2E => rgs.bg2yh
+			0x30 => rgs.bg3pa
+			0x32 => rgs.bg3pb
+			0x34 => rgs.bg3pc
+			0x36 => rgs.bg3pd
+			0x38 => rgs.bg3xl
+			0x3A => rgs.bg3xh
+			0x3C => rgs.bg3yl
+			0x3E => rgs.bg3yh
+			0x40 => rgs.win0h
+			0x42 => rgs.win1h
+			0x44 => rgs.win0v
+			0x46 => rgs.win1v
+			0x48 => rgs.winin
+			0x4A => rgs.winout
+			0x4C => rgs.mosaic
+			0x4E => return Ok(rgs)
+			0x50 => rgs.bldcnt
+			0x52 => rgs.bldalpha
+			0x54 => rgs.bldy
+			0x56 | 0x58 | 0x5A | 0x5C | 0x5E => return Ok(rgs)
+			_ => return Err(UnsupportedIORegOffset(addr))
 		}
+		adjusted_val = Bits.replace_byte(old_val, isHi, val)
+		write16(rgs, aligned_addr, adjusted_val)
 	}
 
 	write16 : DisplayRegs, U32, U16 -> Try(DisplayRegs, [UnsupportedIORegOffset(U32)])
@@ -384,9 +203,7 @@ DisplayRegs :: {
 			0 => Ok({ ..rgs, dispcnt: val.bitwise_and(0b1111_1111_1111_0111) })
 			0x2 => Ok({ ..rgs, green_swap: val })
 			0x4 => {
-				seg1 = Bits.Bits.get_seg_of_u16_certain(rgs.dispstat, 0, 3)
-				seg2 = Bits.Bits.get_seg_of_u16_certain(rgs.dispstat, 6, 2).shl_wrap(6)
-				adjusted_val = val.bitwise_and(0b1111_1111_0011_1000) + seg1 + seg2
+				adjusted_val = Bits.replace_masked_u16(rgs.dispstat, 0b1111_1111_0011_1000, val)
 				if adjusted_val.shr_wrap(8) == rgs.vcount {
 					Ok({ ..rgs, dispstat: adjusted_val.bitwise_or(0b100) })
 				} else {
@@ -474,29 +291,33 @@ DisplayRegs :: {
 	write32 = |rgs, addr, val| {
 		lo = val.to_u16_wrap()
 		hi = val.shr_wrap(16).to_u16_wrap()
+		write_pair : U32 -> Try(DisplayRegs, [UnsupportedIORegOffset(U32)])
+		write_pair = |base_addr| {
+			write16(write16(rgs, base_addr, lo)?, base_addr.plus_wrap(2), hi)
+		}
 		match addr {
-			0x0 => write16(write16(rgs, 0x0, lo)?, 0x2, hi)
-			0x4 => write16(write16(rgs, 0x004, lo)?, 0x006, 0)
-			0x008 => write16(write16(rgs, 0x008, lo)?, 0x00A, hi)
-			0x00C => write16(write16(rgs, 0x00C, lo)?, 0x00E, hi)
-			0x10 => write16(write16(rgs, 0x010, lo)?, 0x0012, hi)
-			0x14 => write16(write16(rgs, 0x014, lo)?, 0x0016, hi)
-			0x18 => write16(write16(rgs, 0x018, lo)?, 0x001A, hi)
-			0x1C => write16(write16(rgs, 0x01C, lo)?, 0x001E, hi)
-			0x20 => write16(write16(rgs, 0x020, lo)?, 0x0022, hi)
-			0x24 => write16(write16(rgs, 0x024, lo)?, 0x0026, hi)
-			0x28 => write16(write16(rgs, 0x028, lo)?, 0x002A, hi)
-			0x2C => write16(write16(rgs, 0x02C, lo)?, 0x002E, hi)
-			0x30 => write16(write16(rgs, 0x030, lo)?, 0x0032, hi)
-			0x34 => write16(write16(rgs, 0x034, lo)?, 0x0036, hi)
-			0x38 => write16(write16(rgs, 0x038, lo)?, 0x003A, hi)
-			0x3C => write16(write16(rgs, 0x03C, lo)?, 0x003E, hi)
-			0x40 => write16(write16(rgs, 0x040, lo)?, 0x0042, hi)
-			0x44 => write16(write16(rgs, 0x044, lo)?, 0x0046, hi)
-			0x48 => write16(write16(rgs, 0x048, lo)?, 0x004A, hi)
-			0x4C => write16(write16(rgs, 0x04C, lo)?, 0x004E, hi)
-			0x50 => write16(write16(rgs, 0x050, lo)?, 0x0052, hi)
-			0x54 => write16(write16(rgs, 0x054, lo)?, 0x0056, hi)
+			0x0 => write_pair(0x0)
+			0x4 => write16(rgs, 0x4, lo)
+			0x8 => write_pair(0x8)
+			0xC => write_pair(0xC)
+			0x10 => write_pair(0x10)
+			0x14 => write_pair(0x14)
+			0x18 => write_pair(0x18)
+			0x1C => write_pair(0x1C)
+			0x20 => write_pair(0x20)
+			0x24 => write_pair(0x24)
+			0x28 => write_pair(0x28)
+			0x2C => write_pair(0x2C)
+			0x30 => write_pair(0x30)
+			0x34 => write_pair(0x34)
+			0x38 => write_pair(0x38)
+			0x3C => write_pair(0x3C)
+			0x40 => write_pair(0x40)
+			0x44 => write_pair(0x44)
+			0x48 => write_pair(0x48)
+			0x4C => write16(rgs, 0x4C, lo)
+			0x50 => write_pair(0x50)
+			0x54 => write16(rgs, 0x54, lo)
 			0x58 | 0x5C => Ok(rgs) # Unused addr
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
@@ -684,62 +505,17 @@ DisplayRegs :: {
 	}
 }
 
-read8 : DisplayRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32)])
-read8 = |rgs, addr| {
-	match addr {
-		0 => Ok(rgs.dispcnt.to_u8_wrap())
-		0x1 => Ok(rgs.dispcnt.shr_wrap(8).to_u8_wrap())
-		0x2 => Ok(rgs.green_swap.to_u8_wrap())
-		0x3 => Ok(rgs.green_swap.shr_wrap(8).to_u8_wrap())
-		0x4 => Ok(rgs.dispstat.to_u8_wrap())
-		0x5 => Ok(rgs.dispstat.shr_wrap(8).to_u8_wrap())
-		0x6 => Ok(rgs.vcount.to_u8_wrap())
-		0x7 => Ok(rgs.vcount.shr_wrap(8).to_u8_wrap())
-		0x008 => Ok(rgs.bg0cnt.to_u8_wrap())
-		0x009 => Ok(rgs.bg0cnt.shr_wrap(8).to_u8_wrap())
-		0x00A => Ok(rgs.bg1cnt.to_u8_wrap())
-		0x00B => Ok(rgs.bg1cnt.shr_wrap(8).to_u8_wrap())
-		0x00C => Ok(rgs.bg2cnt.to_u8_wrap())
-		0x00D => Ok(rgs.bg2cnt.shr_wrap(8).to_u8_wrap())
-		0x00E => Ok(rgs.bg3cnt.to_u8_wrap())
-		0x00F => Ok(rgs.bg3cnt.shr_wrap(8).to_u8_wrap())
-		0x48 => Ok(rgs.winin.to_u8_wrap())
-		0x49 => Ok(rgs.winin.shr_wrap(8).to_u8_wrap())
-		0x4A => Ok(rgs.winout.to_u8_wrap())
-		0x4B => Ok(rgs.winout.shr_wrap(8).to_u8_wrap())
-		0x50 => Ok(rgs.bldcnt.to_u8_wrap())
-		0x51 => Ok(rgs.bldcnt.shr_wrap(8).to_u8_wrap())
-		0x52 => Ok(rgs.bldalpha.to_u8_wrap())
-		0x53 => Ok(rgs.bldalpha.shr_wrap(8).to_u8_wrap())
-		_ => Err(UnsupportedIORegOffset(addr))
-	}
-}
-
-read16 : DisplayRegs, U32 -> Try(U16, [UnsupportedIORegOffset(U32)])
-read16 = |rgs, addr| {
-	match addr {
-		0 => Ok(rgs.dispcnt)
-		0x2 => Ok(rgs.green_swap)
-		0x4 => Ok(rgs.dispstat)
-		0x6 => Ok(rgs.vcount)
-		0x008 => Ok(rgs.bg0cnt)
-		0x00A => Ok(rgs.bg1cnt)
-		0x00C => Ok(rgs.bg2cnt)
-		0x00E => Ok(rgs.bg3cnt)
-		0x48 => Ok(rgs.winin)
-		0x4A => Ok(rgs.winout)
-		0x50 => Ok(rgs.bldcnt)
-		0x52 => Ok(rgs.bldalpha)
-		_ => Err(UnsupportedIORegOffset(addr))
-	}
-}
-
-read32 : DisplayRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32)])
-read32 = |rgs, addr| {
-	match addr {
-		0x0 | 0x4 | 0x8 | 0xC | 0x48 | 0x50 =>
-			Ok(Bits.combine_u16(read16(rgs, addr)?, read16(rgs, addr.plus_wrap(2))?))
-		_ => Err(UnsupportedIORegOffset(addr))
+read_bus_word : DisplayRegs, U32 -> Try({ val : U32, device_mask : U32 }, [UnsupportedIORegOffset(U32)])
+read_bus_word = |rgs, raw_addr| {
+	match raw_addr.bitwise_and(0xFFFF_FFFC) {
+		0 => Ok({ val: Bits.combine_u16(rgs.dispcnt, rgs.green_swap), device_mask: U32.highest })
+		0x4 => Ok({ val: Bits.combine_u16(rgs.dispstat, rgs.vcount), device_mask: U32.highest })
+		0x8 => Ok({ val: Bits.combine_u16(rgs.bg0cnt, rgs.bg1cnt), device_mask: U32.highest })
+		0xC => Ok({ val: Bits.combine_u16(rgs.bg2cnt, rgs.bg3cnt), device_mask: U32.highest })
+		0x48 => Ok({ val: Bits.combine_u16(rgs.winin, rgs.winout), device_mask: U32.highest })
+		0x50 => Ok({ val: Bits.combine_u16(rgs.bldcnt, rgs.bldalpha), device_mask: U32.highest })
+		offset if offset < 0x60 => Ok({ val: 0, device_mask: 0 })
+		_ => Err(UnsupportedIORegOffset(raw_addr))
 	}
 }
 

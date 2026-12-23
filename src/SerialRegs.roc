@@ -77,43 +77,12 @@ SerialRegs :: {
 
 	read8 : SerialRegs, U32 -> Try(ReadResult(U8, SerialRegs), [UnsupportedIORegOffset(U32)])
 	read8 = |rgs, addr| {
-		match addr {
-			0x120 => Ok({ val: rgs.siodata32_l.to_u8_wrap(), reg: Unchanged })
-			0x121 => Ok({ val: rgs.siodata32_l.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x122 => Ok({ val: rgs.siodata32_h.to_u8_wrap(), reg: Unchanged })
-			0x123 => Ok({ val: rgs.siodata32_h.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x124 => Ok({ val: rgs.siomulti2.to_u8_wrap(), reg: Unchanged })
-			0x125 => Ok({ val: rgs.siomulti2.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x126 => Ok({ val: rgs.siomulti3.to_u8_wrap(), reg: Unchanged })
-			0x127 => Ok({ val: rgs.siomulti3.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x128 => Ok({ val: rgs.siocnt.to_u8_wrap(), reg: Unchanged })
-			0x129 => Ok({ val: rgs.siocnt.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x12A => Ok({ val: rgs.siodata8.to_u8_wrap(), reg: Unchanged })
-			0x12B => Ok({ val: rgs.siodata8.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x134 => Ok({ val: rgs.rcnt.to_u8_wrap(), reg: Unchanged })
-			0x135 => Ok({ val: rgs.rcnt.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x136 | 0x137 => Ok({ val: 0, reg: Unchanged })
-			0x140 => Ok({ val: rgs.joycnt.to_u8_wrap(), reg: Unchanged })
-			0x141 => Ok({ val: rgs.joycnt.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x142 | 0x143 => Ok({ val: 0, reg: Unchanged })
-			0x150 | 0x151 => {
-				new_rgs = { ..rgs, joystat: rgs.joystat.bitwise_and(0b1111_1111_1111_1101) }
-				sft = (addr.mod_by(2) * 8).to_u8_wrap()
-				Ok({ val: rgs.joyrecv_l.shr_wrap(sft).to_u8_wrap(), reg: Updated(new_rgs) })
-			}
-			0x152 | 0x153 => {
-				new_rgs = { ..rgs, joystat: rgs.joystat.bitwise_and(0b1111_1111_1111_1101) }
-				sft = (addr.mod_by(2) * 8).to_u8_wrap()
-				Ok({ val: rgs.joyrecv_h.shr_wrap(sft).to_u8_wrap(), reg: Updated(new_rgs) })
-			}
-			0x154 => Ok({ val: rgs.joytrans_l.to_u8_wrap(), reg: Unchanged })
-			0x155 => Ok({ val: rgs.joytrans_l.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x156 => Ok({ val: rgs.joytrans_h.to_u8_wrap(), reg: Unchanged })
-			0x157 => Ok({ val: rgs.joytrans_h.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x158 => Ok({ val: rgs.joystat.to_u8_wrap(), reg: Unchanged })
-			0x159 => Ok({ val: rgs.joystat.shr_wrap(8).to_u8_wrap(), reg: Unchanged })
-			0x15A | 0x15B => Ok({ val: 0, reg: Unchanged })
-			_ => Err(UnsupportedIORegOffset(addr))
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		shift = addr.to_u8_wrap().bitwise_and(0b1).times_wrap(8)
+		match read16(rgs, aligned_addr) {
+			Ok({ val, reg }) =>
+				Ok({ reg, val: val.shr_wrap(shift).to_u8_wrap() })
+			Err(_) => Err(UnsupportedIORegOffset(addr))
 		}
 	}
 
@@ -173,68 +142,31 @@ SerialRegs :: {
 	write8 : SerialRegs, U32, U8 -> Try(SerialRegs, [UnsupportedIORegOffset(U32)])
 	write8 = |rgs, addr, val| {
 		isHi = addr.mod_by(2) == 1
-		match addr {
-			0x120 | 0x121 => {
-				old_val = rgs.siodata32_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x120, adjusted_val)
-			}
-			0x122 | 0x123 => {
-				old_val = rgs.siodata32_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x122, adjusted_val)
-			}
-			0x124 | 0x125 => {
-				old_val = rgs.siomulti2
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x124, adjusted_val)
-			}
-			0x126 | 0x127 => {
-				old_val = rgs.siomulti3
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x126, adjusted_val)
-			}
-			0x128 | 0x129 => {
-				old_val = rgs.siocnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x128, adjusted_val)
-			}
-			0x12A | 0x12B => {
-				old_val = rgs.siodata8
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x12A, adjusted_val)
-			}
-			offset if offset >= 0x12C and offset < 0x130 => Ok(rgs)
-			0x134 | 0x135 => {
-				old_val = rgs.rcnt
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x134, adjusted_val)
-			}
-			offset if offset >= 0x136 and offset < 0x140 => Ok(rgs)
+		aligned_addr = addr.bitwise_and(0xFFFF_FFFE)
+		old_val = match aligned_addr {
+			0x120 => rgs.siodata32_l
+			0x122 => rgs.siodata32_h
+			0x124 => rgs.siomulti2
+			0x126 => rgs.siomulti3
+			0x128 => rgs.siocnt
+			0x12A => rgs.siodata8
+			offset if offset >= 0x12C and offset < 0x130 => return Ok(rgs)
+			0x134 => rgs.rcnt
+			offset if offset >= 0x136 and offset < 0x140 => return Ok(rgs)
 			0x140 => {
-				write16(rgs, 0x140, val.to_u16())
+				if (isHi) return Ok(rgs)
+				0
 			}
-			0x141 => Ok(rgs)
-			offset if offset >= 0x142 and offset < 0x150 => Ok(rgs)
-			offset if offset >= 0x150 and offset < 0x154 => Ok(rgs)
-			0x154 | 0x155 => {
-				old_val = rgs.joytrans_l
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x154, adjusted_val)
-			}
-			0x156 | 0x157 => {
-				old_val = rgs.joytrans_h
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x156, adjusted_val)
-			}
-			0x158 | 0x159 => {
-				old_val = rgs.joystat
-				adjusted_val = Bits.replace_byte(old_val, isHi, val)
-				write16(rgs, 0x158, adjusted_val)
-			}
-			offset if offset >= 0x15A and offset < 0x200 => Ok(rgs)
-			_ => Err(UnsupportedIORegOffset(addr))
+			offset if offset >= 0x142 and offset < 0x150 => return Ok(rgs)
+			offset if offset >= 0x150 and offset < 0x154 => return Ok(rgs)
+			0x154 => rgs.joytrans_l
+			0x156 => rgs.joytrans_h
+			0x158 => rgs.joystat
+			offset if offset >= 0x15A and offset < 0x200 => return Ok(rgs)
+			_ => return Err(UnsupportedIORegOffset(addr))
 		}
+		adjusted_val = Bits.replace_byte(old_val, isHi, val)
+		write16(rgs, aligned_addr, adjusted_val)
 	}
 
 	write16 : SerialRegs, U32, U16 -> Try(SerialRegs, [UnsupportedIORegOffset(U32)])
@@ -284,7 +216,7 @@ SerialRegs :: {
 					rcnt: if mode == GP {
 						val.bitwise_and(0b1100_0001_1111_1111)
 					} else {
-						val.bitwise_and(0b1100_0001_1111_0000) + Bits.get_seg_of_u16_certain(rgs.rcnt, 0, 4)
+						val.bitwise_and(0b1100_0001_1111_0000) |> Bits.get_seg_of_u16_certain(rgs.rcnt, 0, 4).bitwise_or()
 					},
 				})
 			}
@@ -296,7 +228,7 @@ SerialRegs :: {
 				} else {
 					lower_tri_bits = Bits.get_seg_of_u16_certain(rgs.joycnt, 0, 3)
 					updated_tri_bits = lower_tri_bits.bitwise_and(Bits.get_seg_of_u16_certain(val, 0, 3).bitwise_not())
-					new_val = val.bitwise_and(0b100_0000) + updated_tri_bits
+					new_val = val.bitwise_and(0b100_0000).bitwise_or(updated_tri_bits)
 					Ok({ ..rgs, joycnt: new_val })
 				}
 			}
@@ -353,13 +285,13 @@ SerialRegs :: {
 			0x124 => write16(write16(rgs, 0x124, lo)?, 0x126, hi)
 			0x128 => write16(write16(rgs, 0x128, lo)?, 0x12A, hi)
 			offset if offset >= 0x12C and offset < 0x130 => Ok(rgs)
-			0x134 => write16(write16(rgs, 0x134, lo)?, 0x136, 0)
+			0x134 => write16(rgs, 0x134, lo)
 			offset if offset >= 0x136 and offset < 0x140 => Ok(rgs)
-			0x140 => write16(write16(rgs, 0x140, lo)?, 0x142, 0)
+			0x140 => write16(rgs, 0x140, lo)
 			offset if offset >= 0x142 and offset < 0x150 => Ok(rgs)
-			0x150 => write16(write16(rgs, 0x150, 0)?, 0x152, 0)
+			0x150 => Ok(rgs)
 			0x154 => write16(write16(rgs, 0x154, lo)?, 0x156, hi)
-			0x158 => write16(write16(rgs, 0x158, lo)?, 0x15A, 0)
+			0x158 => write16(rgs, 0x158, lo)
 			offset if offset >= 0x15A and offset < 0x200 => Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
