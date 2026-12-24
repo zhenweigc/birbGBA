@@ -7,6 +7,16 @@ However, I am not very confident on its perf over all ROMs.
 
 Hence, the next step will be removing Errs on UB opcodes, and more perf optimization.
 
+## Roc compiler support
+
+| Channel | Version | Status |
+|---|---|---|
+| Latest stable | `0.1.0` | Supported |
+| Recommended nightly | `nightly-2026-11-30-67e986d` | Supported, pinned |
+
+
+Note: By 'Supported', it means this version was used to compile & run test roms without spotting major degrades/errors.
+
 ## Controls
 
 | GBA | Arrows (default) | WASD |
@@ -23,7 +33,7 @@ Alt: switch layouts · P: pause/resume · Esc: save and exit.
 
 With the minimal RocRay frontend, birbGBA can run cult-of-GBA BIOS, EmiBIOS and the official BIOS without explicit crashing.
 
-~~No sound rn though.~~ As of now, Only direct sound and PSG1/2/4 are supported. Note that in WSL, due to WSLg bug, sound/video will have sync issue.
+~~No sound rn though.~~ As of now, all sound channels were implemented, despite some assumptions were made for PSG3 due to lack of hardware testing evidence. Note that in WSL, due to WSLg bug, sound/video will have sync issue.
 
 BirbGBA passed ArmWrestler test suites, and most of gba-tests' test roms.
 
