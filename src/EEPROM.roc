@@ -23,6 +23,9 @@ EEPROM :: {
 	get_saved : EEPROM -> [None, Some({ time : U64, ecc : List(U8) })]
 	get_saved = |s| s.saved
 
+	is_valid_save_len : U64 -> Bool
+	is_valid_save_len = |len| len == 512 or len == 8192
+
 	bytes_for_save : EEPROM -> [None, Some(List(U8))]
 	bytes_for_save = |eeprom| {
 		match eeprom.size {
@@ -128,44 +131,12 @@ EEPROM :: {
 
 	from_save : List(U8) -> Try(EEPROM, [InvalidSaveLength])
 	from_save = |bytes| {
-		if (bytes.len() != 512 and bytes.len() != 8192) return Err(InvalidSaveLength)
+		if (!is_valid_save_len(bytes.len())) return Err(InvalidSaveLength)
 		Ok({
 			bytes: if (bytes.len() != 512) bytes else bytes.concat(List.repeat(0xFF, 8192 - bytes.len())),
 			saved: None,
 			phase: Idle,
 			size: Unknown,
 		})
-	}
-
-	repair_save : List(U8),
-	List(U8),
-	List([None, Some(U32)]) -> Try(
-		List(U8),
-		[OutOfBounds, Uncorrectable, InvalidEccLength, InvalidSaveLength],
-	)
-	repair_save = |save, ecc, corrections| {
-		if (save.len() != 512 and save.len() != 8192) return Err(InvalidSaveLength)
-		if (ecc.len() != (save.len() + 1)) return Err(InvalidEccLength)
-		Ok(
-			save.chunks_of(3).fold_try(
-				{ offset: 0, bytes: [] },
-				|state, x| {
-					(c0, c1, c2) = Bits.golay_decode_tri_u8(
-						(
-							x.get(0).ok_or(0),
-							x.get(1).ok_or(0),
-							x.get(2).ok_or(0),
-						),
-						(
-							ecc.get(state.offset)?,
-							ecc.get(state.offset.plus_wrap(1))?,
-							ecc.get(state.offset.plus_wrap(2))?,
-						),
-						corrections,
-					)?
-					Ok({ bytes: state.bytes.append(c0).append(c1).append(c2), offset: state.offset.plus_wrap(3) })
-				},
-			)?.bytes.take_first(save.len()),
-		)
 	}
 }

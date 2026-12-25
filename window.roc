@@ -19,8 +19,6 @@ import src/Save
 import src/SRAM
 import src/EEPROM
 import src/FLASH
-import src/Bus
-import src/Bits
 import src/SoundTypes
 
 Binding : { host : Keys.Key, mask : U16 }
@@ -262,23 +260,7 @@ load_save! = |dir, kind| {
 				Err(e) => return Err(e)
 				Ok(meta) => {
 					ecc = decode_save_meta(meta, save.len())?
-					match kind {
-						SRAM | Unrecognized => SRAM.repair_save(
-							save,
-							ecc,
-							Bits.golay_init_corrections()?,
-						)?
-						EEPROM => EEPROM.repair_save(
-							save,
-							ecc,
-							Bits.golay_init_corrections()?,
-						)?
-						FLASH(_) => FLASH.repair_save(
-							save,
-							ecc,
-							Bits.golay_init_corrections()?,
-						)?
-					}
+					Save.repair_save(kind, save, ecc)?
 				}
 			}
 			match kind {
@@ -311,7 +293,7 @@ start_save! = |model, input| {
 		Some(payload) => payload
 	}
 	saved = save.get_saved()
-	new_ecc = SRAM.gen_ecc_of_save(bytes)
+	new_ecc = Save.gen_ecc_of_save(bytes)
 	match (model.save_status, saved) {
 		(Idle, Some(info)) if info.ecc == new_ecc => {
 			return Ok({
@@ -430,7 +412,7 @@ apply_save_message = |model, msg| {
 
 encode_save_meta : List(U8), [Pending, Complete], U64 -> Try(List(U8), [InvalidEccLength])
 encode_save_meta = |ecc, state, byte_len| {
-	if (ecc.len() != ecc_len_for(byte_len)) return Err(InvalidEccLength)
+	if (ecc.len() != Save.ecc_len_for(byte_len)) return Err(InvalidEccLength)
 	header = "BGSV".to_utf8().append(1).append(if (state == Pending) 0 else 1)
 	Ok(header.concat(ecc))
 }
@@ -448,7 +430,7 @@ U64 -> Try(
 	],
 )
 decode_save_meta = |meta, len_of_save| {
-	if (meta.len() != (ecc_len_for(len_of_save) + 6)) return Err(InvalidMetaLength)
+	if (meta.len() != (Save.ecc_len_for(len_of_save).plus_wrap(6))) return Err(InvalidMetaLength)
 	if (meta.take_first(4) != "BGSV".to_utf8()) return Err(InvalidMetaMagic)
 	if (meta.get(4)? != 1) return Err(UnsupportedMetaVersion)
 	if (meta.get(5)? == 0) return Err(IncompleteSave)
@@ -467,9 +449,6 @@ save_due = |model, time| {
 		}
 	}
 }
-
-ecc_len_for : U64 -> U64
-ecc_len_for = |byte_len| ((byte_len + 2) // 3) * 3
 
 count_48k_frames : SoundTypes.PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
 count_48k_frames = |span, remainder| {
