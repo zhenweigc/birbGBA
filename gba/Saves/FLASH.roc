@@ -1,4 +1,4 @@
-import Bits
+import ../Utils/Bits
 
 FLASH :: {
 	bytes : List(U8),

@@ -1,18 +1,19 @@
 app [main!] {
-	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
+	gba: "gba/main.roc",
 	roc: "nightly-2026-11-30-67e986d",
 }
 
-import pf.Path
-import pf.Stdout
-import pf.OsStr
-import src/Machine
-import src/Cpu
-import src/ARM7TDMI
-import src/Save
-import src/SRAM
-import src/EEPROM
-import src/FLASH
+import cli.Path
+import cli.Stdout
+import cli.OsStr
+import gba.Machine
+import gba.Cpu
+import gba.ARM7TDMI
+import gba.Save
+import gba.SRAM
+import gba.EEPROM
+import gba.FLASH
 
 main! : List(OsStr) => Try({}, _)
 main! = |args| {

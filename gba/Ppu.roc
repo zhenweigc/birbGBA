@@ -1,4 +1,4 @@
-import Bits
+import Utils/Bits
 import PpuTypes
 
 Pixel : [Transparent, Color(U16)]

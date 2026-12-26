@@ -1,4 +1,4 @@
-import Bits
+import ../Utils/Bits
 
 SoundClock :: {}.{
 	# Count GBA sample boundaries in (from, now]; both U64 are cpu cycles

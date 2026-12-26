@@ -1,4 +1,4 @@
-import Bits
+import Utils/Bits
 
 SystemRegs :: {
 	waitcnt : U16,

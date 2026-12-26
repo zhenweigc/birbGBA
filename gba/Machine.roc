@@ -1,4 +1,4 @@
-import Bits
+import Utils/Bits
 import Bus
 import BusSignals
 import BusTypes
@@ -11,14 +11,14 @@ import SystemRegs
 import DisplayRegs
 import TimerRegs
 import DmaRegs
-import SoundRegs
-import SoundTypes
+import Sound/SoundRegs
+import Sound/SoundTypes
 import SerialRegs
 import IoRegs
 import KeyRegs
-import Save
-import SRAM
-import EEPROM
+import Saves/Save
+import Saves/SRAM
+import Saves/EEPROM
 
 Machine :: {
 	bus : Bus,

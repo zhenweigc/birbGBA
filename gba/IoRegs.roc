@@ -3,7 +3,7 @@ import DmaRegs
 import TimerRegs
 import IrqRegs
 import SystemRegs
-import SoundRegs
+import Sound/SoundRegs
 import SerialRegs
 import KeyRegs
 

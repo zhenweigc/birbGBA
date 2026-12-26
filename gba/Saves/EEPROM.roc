@@ -1,4 +1,4 @@
-import Bits
+import ../Utils/Bits
 
 EEPROM :: {
 	bytes : List(U8),

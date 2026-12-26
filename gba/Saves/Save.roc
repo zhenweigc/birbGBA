@@ -1,4 +1,4 @@
-import Golay
+import ../Utils/Golay
 import SRAM
 import EEPROM
 import FLASH

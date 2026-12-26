@@ -1,13 +1,13 @@
 import MemoryRegion
 import IoRegs
 import SystemRegs
-import Bits
+import Utils/Bits
 import BusTypes
 import BusSignals
 import DisplayRegs
-import Save
-import SRAM
-import EEPROM
+import Saves/Save
+import Saves/SRAM
+import Saves/EEPROM
 
 ReadResult(val_type, type) : {
 	val : val_type,

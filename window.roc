@@ -1,4 +1,5 @@
 app [Model, program] {
+	gba: "gba/main.roc",
 	roc: "nightly-2026-11-30-67e986d",
 	rr: platform "https://github.com/lukewilliamboswell/roc-ray/releases/download/0.14.0/default-FVprsBFbDLgQMWXEvpcuwJTuakRAeq1dV6jcfG71n8B8.tar.zst",
 }
@@ -14,12 +15,12 @@ import rr.Files
 import rr.Task
 import rr.Audio
 
-import src/Machine
-import src/Save
-import src/SRAM
-import src/EEPROM
-import src/FLASH
-import src/SoundTypes
+import gba.Machine
+import gba.Save
+import gba.SRAM
+import gba.EEPROM
+import gba.FLASH
+import gba.SoundTypes
 
 Binding : { host : Keys.Key, mask : U16 }
 

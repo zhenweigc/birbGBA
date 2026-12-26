@@ -1,4 +1,4 @@
-import Bits
+import ../Utils/Bits
 import SoundTypes
 import SoundSquare
 import SoundNoise

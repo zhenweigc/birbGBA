@@ -1,4 +1,4 @@
-import Bits
+import ../Utils/Bits
 
 SoundSquare :: {}.{
 	square_advance_phase : U16, U32, U8, U64 -> { frequency_timer : U32, duty_position : U8 }
