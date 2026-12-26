@@ -786,18 +786,6 @@ Bus := {
 		}
 	}
 
-	write_view : MemoryView, BusTypes.Width, U32, U32 -> Try(MemoryView, _)
-	write_view = |mv, width, addr, cxt| {
-		if ((width == W16 and addr.mod_by(2) > 0) or (width == W32 and addr.mod_by(4) > 0))
-			return Err(MisalignedAddress(addr))
-		region = MemoryRegion.memory_map_decode(addr).region
-		match region {
-			CPUExternalRAM => Ok({ ..mv, ewram: write_view_ram(mv.ewram, width, addr, cxt)? })
-			CPUInternalRAM => Ok({ ..mv, iwram: write_view_ram(mv.iwram, width, addr, cxt)? })
-			_ => Err(UnsupportedRegion(region))
-		}
-	}
-
 	requires_bios : BusTypes.Width, U32 -> Bool
 	requires_bios = |width, addr| {
 		match width {

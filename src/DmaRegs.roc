@@ -327,7 +327,10 @@ DmaRegs :: {
 		# This unit of IO has to be completed, so stage var is needed
 		# To avoid throwing errors
 		validate_transfer(reg, selection, Completing)?
-		width = if (is_fifo_dma(reg.cnt_h, selection) or (Bits.get_ith_bit_u16_certain(reg.cnt_h, 10))) 4 else 2.U32
+		# validate_transfer() above ensure we wont actually wrap around
+		new_remaining = reg.remaining.minus_wrap(1)
+		is_fifo = is_fifo_dma(reg.cnt_h, selection)
+		width = if (is_fifo or (Bits.get_ith_bit_u16_certain(reg.cnt_h, 10))) 4 else 2.U32
 		new_source = match Bits.get_seg_of_u16_certain(reg.cnt_h, 7, 2) {
 			0 => reg.source_addr.plus_wrap(width)
 			1 => reg.source_addr.minus_wrap(width)
@@ -335,13 +338,12 @@ DmaRegs :: {
 			_ => return Err(DMAImpossibleStepMode)
 		}
 		new_dest = match Bits.get_seg_of_u16_certain(reg.cnt_h, 5, 2) {
-			_ if is_fifo_dma(reg.cnt_h, selection) => reg.dest_addr
+			_ if is_fifo => reg.dest_addr
 			0 => reg.dest_addr.plus_wrap(width)
 			1 => reg.dest_addr.minus_wrap(width)
 			2 => reg.dest_addr
 			_ => reg.dest_addr.plus_wrap(width)
 		}
-		new_remaining = if (reg.remaining > 0) reg.remaining - 1 else return Err(DMARemainingAlreadyZero)
 		if new_remaining > 0 {
 			new_reg = {
 				..reg,
@@ -360,13 +362,13 @@ DmaRegs :: {
 					..reg,
 					source_addr: new_source,
 					dest_addr: if Bits.get_seg_of_u16_certain(reg.cnt_h, 5, 2) != 3
-						or is_fifo_dma(reg.cnt_h, selection) {
+						or is_fifo {
 						new_dest
 					} else {
 						Bits.combine_u16(reg.dad_l, reg.dad_h)
 							.bitwise_and(if (width == 4) 0xFFFFFFFC else 0xFFFFFFFE)
 					},
-					remaining: if is_fifo_dma(reg.cnt_h, selection) {
+					remaining: if is_fifo {
 						4
 					} else if reg.cnt_l != 0 {
 						reg.cnt_l.to_u32()

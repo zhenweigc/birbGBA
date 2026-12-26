@@ -562,13 +562,7 @@ arm_data_processing_get_rn_value = |i, c| arm_data_processing_operand_reg_value(
 arm_data_processing_operand_reg_value : U32, GPR, ARM7TDMI -> U32
 arm_data_processing_operand_reg_value = |i, gpr, c| {
 	match gpr {
-		R15 => if Bits.get_ith_bit_u32_certain(i, 25) {
-			pc_inc(c.regs.r15, 8)
-		} else if Bits.get_ith_bit_u32_certain(i, 4) {
-			pc_inc(c.regs.r15, 12)
-		} else {
-			pc_inc(c.regs.r15, 8)
-		}
+		R15 => if (arm_data_processing_uses_register_shift(i)) pc_inc(c.regs.r15, 12) else pc_inc(c.regs.r15, 8)
 		_ => cpu_getReg(gpr, c)
 	}
 }
@@ -633,9 +627,6 @@ arm_data_processing_decode = |i| {
 		_ => MVN
 	}
 }
-
-arm_data_processing_shift_amount_uses_reg : U32 -> Bool
-arm_data_processing_shift_amount_uses_reg = |i| Bits.get_ith_bit_u32_certain(i, 4)
 
 data_processing_lsl_by_immediate : U32, U8, Bool -> U32_carry
 data_processing_lsl_by_immediate = |rm_val, shift_imm, c_flag| {
@@ -965,8 +956,7 @@ arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [NoSPSR])
 arm_data_processing_execute = |op, c| {
 	alu_op = arm_data_processing_decode(op)
 	res = arm_data_processing_calculate(op, c, alu_op)
-	shift_cycles = if (!Bits.get_ith_bit_u32_certain(op, 25)
-		and Bits.get_ith_bit_u32_certain(op, 4)) 1 else 0
+	shift_cycles = if (arm_data_processing_uses_register_shift(op)) 1 else 0
 	rd = get_gpr_12_15(op)
 	s_flag = arm_s_flag(op)
 	if data_processing_writes_rd(alu_op) {
@@ -1034,6 +1024,10 @@ arm_data_processing_execute = |op, c| {
 
 arm_data_processing_uses_immediate : U32 -> Bool
 arm_data_processing_uses_immediate = |i| Bits.get_ith_bit_u32_certain(i, 25)
+
+# DDI 0100I A5.1.1, A5-3
+arm_data_processing_uses_register_shift : U32 -> Bool
+arm_data_processing_uses_register_shift = |i| Bits.get_ith_bit_u32_certain(i, 4) and !arm_data_processing_uses_immediate(i)
 
 arm_data_processing_rotate_imm : U32 -> U8
 arm_data_processing_rotate_imm = |i| U32.to_u8_wrap(Bits.get_seg_of_u32_certain(i, 8, 4))
