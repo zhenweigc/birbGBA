@@ -320,17 +320,9 @@ Cpu := {
 				}
 				AfterDataAccess(state) => (engine, state)
 			}
-			if (engine_at_dispatch.now >= event_at)
-				return Ok(
-					finish_block(
-						core,
-						engine_at_dispatch,
-						actions_completed,
-						Pending(execution_state),
-						current_mv,
-						dma_scheduled_at,
-					),
-				)
+			# In here, engine_at_dispatch.now should always be < event_at
+			# Both instruction fetch and data accesses reject completion at or beyond event_at;
+			# A newly scheduled DMA deadline is also strictly after the write.
 			match execution_state {
 				W(request) => {
 					# Only supports RAM reigon fast write
