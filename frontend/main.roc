@@ -5,7 +5,6 @@ app [Model, program] {
 }
 
 import rr.App
-import rr.Keys
 import rr.Color
 import rr.Draw
 import rr.Texture
@@ -19,33 +18,7 @@ import gba.Machine
 import gba.Save
 import gba.SoundTypes
 
-Binding : { host : Keys.Key, mask : U16 }
-
-KeyLayout : { name : Str, bindings : List(Binding) }
-
-wasd = [KeyK, KeyJ, KeyBackspace, KeyEnter, KeyD, KeyA, KeyW, KeyS, KeySemicolon, KeyL]
-
-arrows = [KeyX, KeyZ, KeyBackspace, KeyEnter, KeyRight, KeyLeft, KeyUp, KeyDown, KeyS, KeyA]
-
-make_bindings : List(Keys.Key) -> List(Binding)
-make_bindings = |keys| List.map_with_index(
-	keys,
-	|host, i| {
-		{ host, mask: (1.U16).shl_wrap(i.to_u8_wrap()) }
-	},
-)
-
-default_key_layouts : List(KeyLayout)
-default_key_layouts = [
-	{
-		name: "Arrows",
-		bindings: make_bindings(arrows),
-	},
-	{
-		name: "Wasd",
-		bindings: make_bindings(wasd),
-	},
-]
+import Input
 
 Model : {
 	machine : Machine,
@@ -138,7 +111,7 @@ update! = |old_model, input, _io| {
 			cycles_per_second: 0,
 		})
 	} else if input.devices.is_key_pressed(KeyLeftAlt) or input.devices.is_key_pressed(KeyRightAlt) {
-		Ok({ ..model, layout_pick: model.layout_pick.plus_wrap(1).mod_by(default_key_layouts.len()) })
+		Ok({ ..model, layout_pick: Input.next_layout(model.layout_pick) })
 	} else {
 		if (model.paused) return Ok(model)
 		host_ns = input.time.monotonic_nanos
@@ -159,18 +132,9 @@ update! = |old_model, input, _io| {
 
 		target_cycles = pacing.gba_cycles + elapsed_cycles
 
-		layout = default_key_layouts.get(model.layout_pick)?
-		held
-			=List.keep_if(layout.bindings, (|binding| input.devices.is_key_down(binding.host)))
-		masks = List.map(held, (|binding| binding.mask))
+		pressed = Input.pressed(model.layout_pick, input.devices)?
+		m = Machine.set_pressed(model.machine, pressed)
 
-		pressed = List.fold(masks, 0, U16.bitwise_or)
-		cancel_pressing : U16, U16 -> U16
-		cancel_pressing = |p, mask| if (p.bitwise_and(mask) == mask) p.bitwise_xor(mask) else p
-		# Allowing bidrectional pressing can cause stack issues
-		filter_out_bidirectional_pressing = pressed |> cancel_pressing(0x30) |> cancel_pressing(0xC0)
-
-		m = Machine.set_pressed(model.machine, filter_out_bidirectional_pressing)
 		(new_baseline, new_cps) = match model.speed_baseline {
 			None => (Some({ host_ns, gba_cycles }), model.cycles_per_second)
 			Some(x) => {

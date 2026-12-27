@@ -1,4 +1,4 @@
-Bits :: {}.{
+Bits :: [].{
 	get_ith_bit_u8_certain : U8, U8 -> Bool
 	get_ith_bit_u8_certain = get_ith_bit_certain
 

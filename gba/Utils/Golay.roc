@@ -1,6 +1,6 @@
 import Bits
 
-Golay :: {}.{
+Golay :: [].{
 	bytes3_to_u12_pair : (U8, U8, U8) -> (U16, U16)
 	bytes3_to_u12_pair = |(b0, b1, b2)| {
 		raw1 = b0.to_u16().bitwise_or(b1.bitwise_and(0b1111).to_u16().shl_wrap(8))
