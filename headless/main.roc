@@ -1,6 +1,6 @@
 app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
-	gba: "gba/main.roc",
+	gba: "../gba/main.roc",
 	roc: "nightly-2026-11-30-67e986d",
 }
 

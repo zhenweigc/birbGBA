@@ -1,5 +1,5 @@
 app [Model, program] {
-	gba: "gba/main.roc",
+	gba: "../gba/main.roc",
 	roc: "nightly-2026-11-30-67e986d",
 	rr: platform "https://github.com/lukewilliamboswell/roc-ray/releases/download/0.14.0/default-FVprsBFbDLgQMWXEvpcuwJTuakRAeq1dV6jcfG71n8B8.tar.zst",
 }

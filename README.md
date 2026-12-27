@@ -7,16 +7,6 @@ However, I am not very confident on its perf over all ROMs.
 
 Hence, the next step will be removing Errs on UB opcodes, and more perf optimization.
 
-## Roc compiler support
-
-| Channel | Version | Status |
-|---|---|---|
-| Latest stable | `0.1.0` | Supported |
-| Recommended nightly | `nightly-2026-11-30-67e986d` | Supported, pinned |
-
-
-Note: By 'Supported', it means this version was used to compile & run test roms without spotting major degrades/errors.
-
 ## Controls
 
 | GBA | Arrows (default) | WASD |
@@ -49,6 +39,34 @@ BirbGBA passed ArmWrestler test suites, and most of gba-tests' test roms.
 - [gba-tests](https://github.com/jsmolka/gba-tests)
 - EmuDev & GBADev Discord
 - Many more tech blogs, will write them in later
+
+## Roc compiler support
+
+| Channel | Version | Status |
+|---|---|---|
+| Latest stable | `0.1.0` | Supported |
+| Recommended nightly | `nightly-2026-11-30-67e986d` | Supported, pinned |
+
+
+Note: By 'Supported', it means this version was used to compile & run test roms without spotting major degrades/errors.
+
+## Build
+
+Make sure the recommended Roc compiler and GNU Make(how can one Linux distro not have it) are available in your PATH.
+
+| Command | Description |
+|---|---|
+| `make frontend` | Build the graphical frontend (`window`) |
+| `make headless` | Build the headless runner (`runner`) |
+| `make check` | Check both applications |
+| `make clean` | Remove build outputs |
+
+Or if you are using windows like me, well bud just run:
+
+```powershell
+roc build --opt=speed --output=window.exe frontend/main.roc
+roc build --opt=speed --output=runner.exe headless/main.roc
+```
 
 ## License
 
