@@ -1,7 +1,6 @@
 import Utils/Bits
 import Memory/BusSignals
 import Memory/BusTypes
-import Cpu/Cpu
 import Cpu/CpuTypes
 import Cpu/ARM7TDMI
 import Video/Ppu
@@ -18,6 +17,7 @@ import Saves/Save
 import Saves/SRAM
 import Saves/EEPROM
 import Bus
+import Cpu
 import IoRegs
 
 Machine :: {
@@ -306,7 +306,7 @@ run_cpu_chunk = |m, target_time, action_budget| {
 	finish_cpu_chunk(cold_machine, Cpu.run_block(memory_view, state, limits, irq_asserted))
 }
 
-finish_cpu_chunk : Machine, Try(CpuTypes.BlockResult, _) -> Try({ machine : Machine, actions_completed : U32 }, _)
+finish_cpu_chunk : Machine, Try(Cpu.BlockResult, _) -> Try({ machine : Machine, actions_completed : U32 }, _)
 finish_cpu_chunk = |cold_machine, brs| {
 	match brs {
 		Err(e) => Err(e)
@@ -314,7 +314,7 @@ finish_cpu_chunk = |cold_machine, brs| {
 	}
 }
 
-commit_cpu_chunk : Machine, CpuTypes.BlockResult -> Try({ machine : Machine, actions_completed : U32 }, _)
+commit_cpu_chunk : Machine, Cpu.BlockResult -> Try({ machine : Machine, actions_completed : U32 }, _)
 commit_cpu_chunk = |cold_machine, block_res| {
 	reheated_bus = Bus.restore_memory_view((cold_machine.bus, block_res.memory))
 	events_updated_bus = match block_res.dma_schedule_at {

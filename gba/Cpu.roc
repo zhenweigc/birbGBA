@@ -1,10 +1,10 @@
-import ../Utils/Bits
-import ../Bus
-import ../Memory/BusSignals
-import ../Memory/BusTypes
-import ../Memory/MemoryRegion
-import ARM7TDMI
-import CpuTypes
+import Utils/Bits
+import Memory/BusSignals
+import Memory/BusTypes
+import Memory/MemoryRegion
+import Cpu/ARM7TDMI
+import Cpu/CpuTypes
+import Bus
 
 BlockPhase : [Fetch, AfterDataAccess(ARM7TDMI.Execution_state)]
 
@@ -13,6 +13,17 @@ Cpu := {
 	hot : CpuTypes.HotState,
 	suspended : CpuTypes.Suspended,
 }.{
+	BlockResult : {
+		state : CpuTypes.RunState,
+		actions_completed : U32,
+		exit : CpuTypes.BlockExit,
+		memory : Bus.MemoryView,
+		# First fast RAM write's completion time if DMA scheduling is needed
+		# schedule_pending will add 2 to mimic the DMA delay
+		# Machine uses min(write_at, next_timer_at) when a timer event exists
+		dma_schedule_at : [None, At(U64)],
+	}
+
 	init : () -> Cpu
 	init = || { hot: init_hot(), suspended: None }
 
@@ -268,10 +279,10 @@ Cpu := {
 		}
 	}
 
-	run_block : Bus.MemoryView, CpuTypes.RunState, CpuTypes.Limits, Bool -> Try(CpuTypes.BlockResult, _)
+	run_block : Bus.MemoryView, CpuTypes.RunState, CpuTypes.Limits, Bool -> Try(BlockResult, _)
 	run_block = |mv, rs, limits, irq_asserted| {
 		# Pass MemoryView explicitly to reduce per-instruction MemoryView RC overhead.
-		loop : Bus.MemoryView, ARM7TDMI, CpuTypes.EngineState, BlockPhase, U32, U64, [None, At(U64)] -> Try(CpuTypes.BlockResult, _)
+		loop : Bus.MemoryView, ARM7TDMI, CpuTypes.EngineState, BlockPhase, U32, U64, [None, At(U64)] -> Try(BlockResult, _)
 		loop = |
 			current_mv,
 			core,
@@ -775,7 +786,7 @@ fetch_cycles = |wait_cnt, addr, width, req_kind| {
 	if (addr >= 0x4000 and addr < 0x100_0000) 1 else Bus.access_cycles(wait_cnt, BusTypes.to_bus_width(width), addr, req_kind)
 }
 
-finish_block : ARM7TDMI, CpuTypes.EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, [None, At(U64)] -> CpuTypes.BlockResult
+finish_block : ARM7TDMI, CpuTypes.EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, [None, At(U64)] -> BlockResult
 finish_block = |core, engine, actions_completed, exit_reason, mv, dma_schedule_at| {
 	{ # Literally just put pieces back, nothing special
 		state: {
