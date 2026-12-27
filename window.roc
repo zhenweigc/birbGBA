@@ -17,9 +17,6 @@ import rr.Audio
 
 import gba.Machine
 import gba.Save
-import gba.SRAM
-import gba.EEPROM
-import gba.FLASH
 import gba.SoundTypes
 
 Binding : { host : Keys.Key, mask : U16 }
@@ -246,14 +243,7 @@ render! = |model, frame| {
 load_save! : Files.Dir, Save.Kind => Try(Save, _)
 load_save! = |dir, kind| {
 	match dir.read_bytes!("game.sav") {
-		Err(NotFound) => {
-			match kind {
-				# Test ROMs? Well let us just shove SRAM into it to make sure it does not panic upon basic testings
-				SRAM | Unrecognized => Ok(SRAM(SRAM.init()))
-				EEPROM => Ok(EEPROM(EEPROM.init()))
-				FLASH(size) => Ok(FLASH(FLASH.init(size)))
-			}
-		}
+		Err(NotFound) => Ok(Save.init(kind))
 		Err(e) => Err(e)
 		Ok(save) => {
 			bytes = match dir.read_bytes!("game.sav.meta") {
@@ -264,11 +254,7 @@ load_save! = |dir, kind| {
 					Save.repair_save(kind, save, ecc)?
 				}
 			}
-			match kind {
-				SRAM | Unrecognized => Ok(SRAM(SRAM.from_save(bytes)?))
-				EEPROM => Ok(EEPROM(EEPROM.from_save(bytes)?))
-				FLASH(size) => Ok(FLASH(FLASH.from_save(size, bytes)?))
-			}
+			Save.from_save(kind, bytes)
 		}
 	}
 }

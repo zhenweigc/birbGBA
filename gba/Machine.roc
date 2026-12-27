@@ -67,6 +67,9 @@ Machine :: {
 	get_cpu : Machine -> Cpu
 	get_cpu = |m| m.cpu
 
+	get_pc : Machine -> U32
+	get_pc = |m| Cpu.get_core(m.cpu) |> ARM7TDMI.getPC
+
 	get_save : Machine -> Save
 	get_save = |m| m.bus.save
 

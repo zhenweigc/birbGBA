@@ -1,11 +1,6 @@
 package
 	[
-		ARM7TDMI,
-		Cpu,
-		EEPROM,
-		FLASH,
 		Machine,
-		SRAM,
 		Save,
 		SoundTypes,
 	]
@@ -14,7 +9,4 @@ package
 	}
 
 import Saves/Save
-import Saves/SRAM
-import Saves/EEPROM
-import Saves/FLASH
 import Sound/SoundTypes

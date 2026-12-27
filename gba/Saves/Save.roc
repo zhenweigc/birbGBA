@@ -6,6 +6,25 @@ import FLASH
 Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 	Kind : [EEPROM, SRAM, FLASH(FLASH.Size), Unrecognized]
 
+	init : Kind -> Save
+	init = |kind| {
+		# Test ROMs? Well let us just shove SRAM into it to make sure it does not panic upon basic testings
+		match kind {
+			SRAM | Unrecognized => SRAM(SRAM.init())
+			EEPROM => EEPROM(EEPROM.init())
+			FLASH(size) => FLASH(FLASH.init(size))
+		}
+	}
+
+	from_save : Kind, List(U8) -> Try(Save, [InvalidSaveLength])
+	from_save = |kind, bytes| {
+		match kind {
+			SRAM | Unrecognized => Ok(SRAM(SRAM.from_save(bytes)?))
+			EEPROM => Ok(EEPROM(EEPROM.from_save(bytes)?))
+			FLASH(size) => Ok(FLASH(FLASH.from_save(size, bytes)?))
+		}
+	}
+
 	detect_save_type : List(U8) -> Kind
 	detect_save_type = |rom| {
 		# No goto header magic :) Scan my little dude
