@@ -1,9 +1,9 @@
-import Utils/Bits
+import ../Utils/Bits
+import ../Bus
+import ../Memory/BusSignals
+import ../Memory/BusTypes
+import ../Memory/MemoryRegion
 import ARM7TDMI
-import Bus
-import BusSignals
-import BusTypes
-import MemoryRegion
 import CpuTypes
 
 BlockPhase : [Fetch, AfterDataAccess(ARM7TDMI.Execution_state)]

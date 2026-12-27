@@ -1,4 +1,4 @@
-import Utils/Bits
+import ../Utils/Bits
 
 Mode : [GP, JOY_BUS, EightBit, ThirtyTwoBit, SixteenBit, UART]
 

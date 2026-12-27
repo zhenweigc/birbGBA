@@ -1,4 +1,4 @@
-import Utils/Bits
+import ../Utils/Bits
 
 IrqRegs :: {
 	interrupt_enables : U16,

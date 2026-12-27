@@ -1,4 +1,4 @@
-import Utils/Bits
+import ../Utils/Bits
 
 KeyRegs :: { keyinput : U16, keycnt : U16, last_irq_pressed : [None, Some(U16)] }.{
 	key_masks = {

@@ -1,6 +1,6 @@
+import ../Memory/BusSignals
+import ../Bus
 import ARM7TDMI
-import BusSignals
-import Bus
 
 CpuTypes :: {}.{
 	FetchedCode : [Opcode(U32), Unmapped(U32)] # The 2nd option is really a placeholder for open bus

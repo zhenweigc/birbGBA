@@ -1,13 +1,13 @@
-import MemoryRegion
-import IoRegs
-import SystemRegs
 import Utils/Bits
-import BusTypes
-import BusSignals
-import DisplayRegs
+import Video/DisplayRegs
 import Saves/Save
 import Saves/SRAM
 import Saves/EEPROM
+import Memory/BusTypes
+import Memory/BusSignals
+import Memory/MemoryRegion
+import Io/SystemRegs
+import IoRegs
 
 ReadResult(val_type, type) : {
 	val : val_type,

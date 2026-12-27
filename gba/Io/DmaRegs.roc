@@ -1,6 +1,6 @@
-import Utils/Bits
-import BusTypes
-import Sound/SoundTypes
+import ../Utils/Bits
+import ../Memory/BusTypes
+import ../Sound/SoundTypes
 
 DMAReg : {
 	sad_l : U16,

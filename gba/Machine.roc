@@ -1,24 +1,24 @@
 import Utils/Bits
-import Bus
-import BusSignals
-import BusTypes
-import Cpu
-import CpuTypes
-import ARM7TDMI
-import Ppu
-import IrqRegs
-import SystemRegs
-import DisplayRegs
-import TimerRegs
-import DmaRegs
+import Memory/BusSignals
+import Memory/BusTypes
+import Cpu/Cpu
+import Cpu/CpuTypes
+import Cpu/ARM7TDMI
+import Video/Ppu
+import Video/DisplayRegs
 import Sound/SoundRegs
 import Sound/SoundTypes
-import SerialRegs
-import IoRegs
-import KeyRegs
+import Io/IrqRegs
+import Io/SystemRegs
+import Io/TimerRegs
+import Io/DmaRegs
+import Io/SerialRegs
+import Io/KeyRegs
 import Saves/Save
 import Saves/SRAM
 import Saves/EEPROM
+import Bus
+import IoRegs
 
 Machine :: {
 	bus : Bus,

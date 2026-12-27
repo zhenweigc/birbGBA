@@ -1,4 +1,4 @@
-import ../BusTypes
+import ../Memory/BusTypes
 import SoundTypes
 import SoundState
 import SoundMix

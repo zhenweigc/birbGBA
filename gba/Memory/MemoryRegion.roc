@@ -1,4 +1,4 @@
-import Utils/Bits
+import ../Utils/Bits
 
 DecodedAddress : { region : MemoryRegion, relative_addr : U32 }
 

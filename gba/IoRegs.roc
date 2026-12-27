@@ -1,11 +1,11 @@
-import DisplayRegs
-import DmaRegs
-import TimerRegs
-import IrqRegs
-import SystemRegs
+import Video/DisplayRegs
 import Sound/SoundRegs
-import SerialRegs
-import KeyRegs
+import Io/DmaRegs
+import Io/TimerRegs
+import Io/IrqRegs
+import Io/SystemRegs
+import Io/SerialRegs
+import Io/KeyRegs
 
 ReadResult(val_type, rg_type) : {
 	val : val_type,
