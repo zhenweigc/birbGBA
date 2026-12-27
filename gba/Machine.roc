@@ -14,8 +14,6 @@ import Io/DmaRegs
 import Io/SerialRegs
 import Io/KeyRegs
 import Saves/Save
-import Saves/SRAM
-import Saves/EEPROM
 import Bus
 import Cpu
 import IoRegs
