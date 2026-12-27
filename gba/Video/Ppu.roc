@@ -743,16 +743,15 @@ obj_box_size = |attr0, width, height| {
 
 read_obj_affine : List(U8), U64 -> Try(ObjAffineMatrix, [OutOfBounds])
 read_obj_affine = |oam, matrix_idx| {
-	two_comp_transform_u16 = |x| if (Bits.get_ith_bit_u16_certain(x, 15)) x.to_i32().minus_wrap(65536) else x.to_i32()
 	if matrix_idx >= 32 {
 		Err(OutOfBounds)
 	} else {
 		base = matrix_idx * 32
 		Ok({
-			pa: two_comp_transform_u16(read_u16_le(oam, base + 0x6)?),
-			pb: two_comp_transform_u16(read_u16_le(oam, base + 0xE)?),
-			pc: two_comp_transform_u16(read_u16_le(oam, base + 0x16)?),
-			pd: two_comp_transform_u16(read_u16_le(oam, base + 0x1E)?),
+			pa: read_u16_le(oam, base + 0x6)?.to_i16_wrap().to_i32(),
+			pb: read_u16_le(oam, base + 0xE)?.to_i16_wrap().to_i32(),
+			pc: read_u16_le(oam, base + 0x16)?.to_i16_wrap().to_i32(),
+			pd: read_u16_le(oam, base + 0x1E)?.to_i16_wrap().to_i32(),
 		})
 	}
 }

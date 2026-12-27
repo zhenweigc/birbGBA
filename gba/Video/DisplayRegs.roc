@@ -425,23 +425,13 @@ DisplayRegs :: {
 		y : I32,
 	}
 	get_bg2_affine = |rgs| {
-		two_comp_transform_u16 : U16 -> I32
-		two_comp_transform_u16 = |x| if (Bits.get_ith_bit_u16_certain(x, 15)) x.to_i32().minus_wrap(65536) else x.to_i32()
-		two_comp_transform_u32 : U16, U16 -> I32
-		two_comp_transform_u32 = |lo, hi| {
-			if Bits.get_ith_bit_u16_certain(hi, 11) {
-				lo.to_i32() + hi.bitwise_and(0b1111_1111_1111).to_i32().shl_wrap(16) - 0x10000000
-			} else {
-				lo.to_i32() + hi.bitwise_and(0b1111_1111_1111).to_i32().shl_wrap(16)
-			}
-		}
 		{
-			pa: two_comp_transform_u16(rgs.bg2pa),
-			pb: two_comp_transform_u16(rgs.bg2pb),
-			pc: two_comp_transform_u16(rgs.bg2pc),
-			pd: two_comp_transform_u16(rgs.bg2pd),
-			x: two_comp_transform_u32(rgs.bg2xl, rgs.bg2xh),
-			y: two_comp_transform_u32(rgs.bg2yl, rgs.bg2yh),
+			pa: rgs.bg2pa.to_i16_wrap().to_i32(),
+			pb: rgs.bg2pb.to_i16_wrap().to_i32(),
+			pc: rgs.bg2pc.to_i16_wrap().to_i32(),
+			pd: rgs.bg2pd.to_i16_wrap().to_i32(),
+			x: decode_affine_reference(rgs.bg2xl, rgs.bg2xh),
+			y: decode_affine_reference(rgs.bg2yl, rgs.bg2yh),
 		}
 	}
 
@@ -469,23 +459,13 @@ DisplayRegs :: {
 		y : I32,
 	}
 	get_bg3_affine = |rgs| {
-		two_comp_transform_u16 : U16 -> I32
-		two_comp_transform_u16 = |x| if (Bits.get_ith_bit_u16_certain(x, 15)) x.to_i32().minus_wrap(65536) else x.to_i32()
-		two_comp_transform_u32 : U16, U16 -> I32
-		two_comp_transform_u32 = |lo, hi| {
-			if Bits.get_ith_bit_u16_certain(hi, 11) {
-				lo.to_i32() + hi.bitwise_and(0b1111_1111_1111).to_i32().shl_wrap(16) - 0x10000000
-			} else {
-				lo.to_i32() + hi.bitwise_and(0b1111_1111_1111).to_i32().shl_wrap(16)
-			}
-		}
 		{
-			pa: two_comp_transform_u16(rgs.bg3pa),
-			pb: two_comp_transform_u16(rgs.bg3pb),
-			pc: two_comp_transform_u16(rgs.bg3pc),
-			pd: two_comp_transform_u16(rgs.bg3pd),
-			x: two_comp_transform_u32(rgs.bg3xl, rgs.bg3xh),
-			y: two_comp_transform_u32(rgs.bg3yl, rgs.bg3yh),
+			pa: rgs.bg3pa.to_i16_wrap().to_i32(),
+			pb: rgs.bg3pb.to_i16_wrap().to_i32(),
+			pc: rgs.bg3pc.to_i16_wrap().to_i32(),
+			pd: rgs.bg3pd.to_i16_wrap().to_i32(),
+			x: decode_affine_reference(rgs.bg3xl, rgs.bg3xh),
+			y: decode_affine_reference(rgs.bg3yl, rgs.bg3yh),
 		}
 	}
 
@@ -504,6 +484,9 @@ DisplayRegs :: {
 		{ ..rgs, bg3_internal_x: i32s.x, bg3_internal_y: i32s.y }
 	}
 }
+
+decode_affine_reference : U16, U16 -> I32
+decode_affine_reference = |lo, hi| Bits.combine_u16(lo, hi) |> U32.shl_wrap(4) |> U32.to_i32_wrap |> I32.shr_wrap(4)
 
 read_bus_word : DisplayRegs, U32 -> Try({ val : U32, device_mask : U32 }, [UnsupportedIORegOffset(U32)])
 read_bus_word = |rgs, raw_addr| {
