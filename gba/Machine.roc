@@ -1,5 +1,4 @@
 import Utils/Bits
-import Memory/BusSignals
 import Memory/BusTypes
 import Cpu/CpuTypes
 import Cpu/ARM7TDMI
@@ -842,10 +841,11 @@ timed_read = |m, width, addr, req_kind, purpose| {
 			} else {
 				after_wait
 			}
-			latch = BusSignals.get_bios_latch(advanced.bus.signal)
+			bus_signal = advanced.bus.signal
+			latch = bus_signal.get_bios_latch()
 			cxt : BusTypes.ReadContext
 			cxt = {
-				open_bus: match (purpose, BusSignals.get_access_kind(advanced.bus.signal)) {
+				open_bus: match (purpose, bus_signal.get_access_kind()) {
 					(Dma(_), Dma(_, _, _)) => # Use the shared DMA latch only if the previous bus access was also DMA
 						Value(DmaRegs.get_open_bus_latch(advanced.bus.io_regs.dmas))
 					(Dma(_), _) => {

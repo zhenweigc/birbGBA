@@ -1,11 +1,9 @@
 import Utils/Bits
 import Video/DisplayRegs
 import Saves/Save
-import Saves/EEPROM
 import Memory/BusTypes
 import Memory/BusSignals
 import Memory/MemoryRegion
-import Io/SystemRegs
 import IoRegs
 
 ReadResult(val_type, type) : {
@@ -88,7 +86,7 @@ Bus := {
 				gamepak_rom: bus.gamepak_rom,
 				bios: bus.bios,
 				display: bus.io_regs.display,
-				wait_cnt: SystemRegs.get_waitcnt(bus.io_regs.system),
+				wait_cnt: bus.io_regs.system.get_waitcnt(),
 				eeprom_window_base: bus.eeprom_window_base,
 				keyinputs: IoRegs.get_keyinputs(bus.io_regs),
 			},
@@ -140,7 +138,7 @@ Bus := {
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
-						(next_chip, bit) = EEPROM.read16(chip)?
+						(next_chip, bit) = chip.read16()?
 						byte = if (addr.is_odd()) 0 else bit.to_u8_wrap()
 						(byte, U8.highest, Updated(Box.box({ ..bus, save: EEPROM(next_chip) })), Unchanged)
 					}
@@ -294,7 +292,7 @@ Bus := {
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) =>
-						Ok({ ..bus, save: EEPROM(EEPROM.write16(chip, cxt.to_u16())?), signal: new_signal })
+						Ok({ ..bus, save: EEPROM(chip.write16(cxt.to_u16())?), signal: new_signal })
 					_ => {
 						update =
 							BusSignals.rom_write_latch_update(bus.signal, addr, CpuData, req_kind)
@@ -347,7 +345,7 @@ Bus := {
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
-						(eeprom_nxt, bit) = EEPROM.read16(chip)?
+						(eeprom_nxt, bit) = chip.read16()?
 						(
 							bit,
 							U16.highest,
@@ -498,7 +496,7 @@ Bus := {
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) =>
-						Ok({ ..bus, save: EEPROM(EEPROM.write16(chip, cxt)?), signal: new_signal })
+						Ok({ ..bus, save: EEPROM(chip.write16(cxt)?), signal: new_signal })
 					_ => {
 						update =
 							BusSignals.rom_write_latch_update(bus.signal, addr, purpose, req_kind)
@@ -565,8 +563,8 @@ Bus := {
 			GamePakROMWS0 | GamePakROMWS1 | GamePakROMWS2 => {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => {
-						(after_lo, lo) = EEPROM.read16(chip)?
-						(after_hi, hi) = EEPROM.read16(after_lo)?
+						(after_lo, lo) = chip.read16()?
+						(after_hi, hi) = after_lo.read16()?
 						word = Bits.combine_u16(lo, hi)
 						(word, U32.highest, Updated(Box.box({ ..bus, save: EEPROM(after_hi) })), Unchanged)
 					}
@@ -720,10 +718,7 @@ Bus := {
 				match bus.save {
 					EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, addr) => Ok({
 						..bus,
-						save: EEPROM(
-							EEPROM.write16(chip, cxt.to_u16_wrap())?
-								|> EEPROM.write16(cxt.shr_wrap(16).to_u16_wrap())?,
-						),
+						save: EEPROM(chip.write16(cxt.to_u16_wrap())?.write16(cxt.shr_wrap(16).to_u16_wrap())?),
 						signal: new_signal,
 					})
 					_ => {
@@ -843,7 +838,7 @@ Bus := {
 
 	base_access_cycles : Bus, BusTypes.Width, U32, BusTypes.ReqKind -> U64
 	base_access_cycles = |bus, width, addr, kind| {
-		wait_cnt = SystemRegs.get_waitcnt(bus.io_regs.system)
+		wait_cnt = bus.io_regs.system.get_waitcnt()
 		access_cycles(wait_cnt, width, addr, kind)
 	}
 
@@ -851,7 +846,7 @@ Bus := {
 	hint_eeprom_size = |bus, dest_addr, halfword_count| {
 		match bus.save {
 			EEPROM(chip) if hits_eeprom(bus.eeprom_window_base, dest_addr) =>
-				{ ..bus, save: EEPROM(EEPROM.hint_size_from_dma(chip, halfword_count)) }
+				{ ..bus, save: EEPROM(chip.hint_size_from_dma(halfword_count)) }
 			_ => bus
 		}
 	}
