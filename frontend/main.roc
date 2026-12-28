@@ -19,14 +19,13 @@ import gba.Save
 import gba.SoundTypes
 
 import Input
+import FramePacing
 
 Model : {
 	machine : Machine,
 	texture : Texture,
 	next_vblank : U64,
-	speed_baseline : [None, Some({ host_ns : U64, gba_cycles : U64 })],
-	pacing_baseline : [None, Some({ host_ns : U64, gba_cycles : U64 })],
-	cycles_per_second : F64,
+	frame_pacing : FramePacing,
 	paused : Bool,
 	layout_pick : U64,
 	save_dir : Files.Dir,
@@ -73,9 +72,7 @@ init! = App.init(
 			machine,
 			texture,
 			next_vblank: 160 * 1232,
-			speed_baseline: None,
-			pacing_baseline: None,
-			cycles_per_second: 0,
+			frame_pacing: FramePacing.init(),
 			paused: False,
 			layout_pick: 0,
 			save_dir: dir,
@@ -84,8 +81,7 @@ init! = App.init(
 			closing: False,
 			pcm_remainder: 0,
 			pcm_pending: [],
-			pcm_stream: Audio.open_pcm_stream!({})
-				|> Try.map_err(|err| PcmOpenFailed(err))?,
+			pcm_stream: Audio.open_pcm_stream!({}) ? PcmOpenFailed,
 		})
 	},
 )
@@ -106,9 +102,7 @@ update! = |old_model, input, _io| {
 		Ok({
 			..model,
 			paused: new_pause,
-			speed_baseline: None,
-			pacing_baseline: None,
-			cycles_per_second: 0,
+			frame_pacing: FramePacing.init(),
 		})
 	} else if input.devices.is_key_pressed(KeyLeftAlt) or input.devices.is_key_pressed(KeyRightAlt) {
 		Ok({ ..model, layout_pick: Input.next_layout(model.layout_pick) })
@@ -116,51 +110,12 @@ update! = |old_model, input, _io| {
 		if (model.paused) return Ok(model)
 		host_ns = input.time.monotonic_nanos
 		gba_cycles = Machine.get_time(model.machine)
-		pacing = match model.pacing_baseline {
-			None => { host_ns, gba_cycles }
-			Some(x) => {
-				if host_ns < x.host_ns or gba_cycles < x.gba_cycles {
-					{ host_ns, gba_cycles }
-				} else {
-					x
-				}
-			}
-		}
-
-		elapsed_ns = host_ns - pacing.host_ns
-		elapsed_cycles = (elapsed_ns.to_u128() * 16_777_216 // 1_000_000_000).to_u64_wrap()
-
-		target_cycles = pacing.gba_cycles + elapsed_cycles
 
 		pressed = Input.pressed(model.layout_pick, input.devices)?
 		m = Machine.set_pressed(model.machine, pressed)
 
-		(new_baseline, new_cps) = match model.speed_baseline {
-			None => (Some({ host_ns, gba_cycles }), model.cycles_per_second)
-			Some(x) => {
-				if host_ns < x.host_ns or gba_cycles < x.gba_cycles {
-					# I do not think this is ever possible though
-					# what kind of people play an emulator and wraps around entire U64?
-					(Some({ host_ns, gba_cycles }), 0.F64)
-				}
-				else {
-					(diff_ns, diff_cycles) = (host_ns - x.host_ns, gba_cycles - x.gba_cycles)
-					if diff_ns >= 1_000_000_000 {
-						cps = diff_cycles.to_f64() * 1_000_000_000 / diff_ns.to_f64()
-						(Some({ host_ns, gba_cycles }), cps)
-					} else {
-						(model.speed_baseline, model.cycles_per_second)
-					}
-				}
-			}
-		}
-		next = {
-			..model,
-			machine: m,
-			speed_baseline: new_baseline,
-			cycles_per_second: new_cps,
-			pacing_baseline: Some(pacing),
-		}
+		{ pacing, target_cycles } = FramePacing.update(model.frame_pacing, host_ns, gba_cycles)
+		next = { ..model, machine: m, frame_pacing: pacing }
 		advance_due!(next, target_cycles, 3)
 	}
 }
@@ -174,7 +129,7 @@ render! = |model, frame| {
 		placement: Into({ x: 0, y: 0, width: 960, height: 640 }),
 	})
 
-	speed_percent = model.cycles_per_second / 16_777_216 * 100
+	speed_percent = FramePacing.speed_percent(model.frame_pacing)
 
 	if model.paused {
 		frame.text_at!({ position: { x: 10, y: 10 }, text: "Paused", size: 20, color: Color.red })
@@ -287,8 +242,7 @@ finish_close! = |model, input| {
 
 advance_due! : Model, U64, U8 => Try(Model, _)
 advance_due! = |model, target_cycles, frames_left| {
-	leftover = submit_pcm_blocks!(model.pcm_stream, model.pcm_pending)
-		|> Try.map_err(|err| PcmSubmissionFailed(err))?
+	leftover = submit_pcm_blocks!(model.pcm_stream, model.pcm_pending) ? PcmSubmissionFailed
 
 	# A full 1024 block -> Queue full; hence do not advance video to avoid vid-sound split
 	if leftover.len() >= 1024 or frames_left == 0 or model.next_vblank > target_cycles {
@@ -311,8 +265,7 @@ advance_due! = |model, target_cycles, frames_left| {
 		},
 	)
 
-	unsubmitted = submit_pcm_blocks!(model.pcm_stream, pcm.samples)
-		|> Try.map_err(|err| PcmSubmissionFailed(err))?
+	unsubmitted = submit_pcm_blocks!(model.pcm_stream, pcm.samples) ? PcmSubmissionFailed
 	advanced = { ..model, machine: drained, pcm_remainder: pcm.remainder, pcm_pending: unsubmitted }
 	match result.reason {
 		ReachedTarget => {
@@ -328,7 +281,7 @@ advance_due! = |model, target_cycles, frames_left| {
 				..advanced,
 				next_vblank: model.next_vblank + 228 * 1232,
 			}
-			advance_due!(next, target_cycles, frames_left - 1)
+			advance_due!(next, target_cycles, frames_left.minus_wrap(1))
 		}
 		BudgetExhausted => Ok(advanced)
 		Stopped => Ok(advanced)
@@ -403,8 +356,8 @@ save_due = |model, time| {
 
 count_48k_frames : SoundTypes.PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
 count_48k_frames = |span, remainder| {
-	covered_cycles = span.frames.to_u128() * span.period_cycles.to_u128()
-	total = remainder.to_u128() + covered_cycles * 48000
+	covered_cycles = span.frames.to_u128() |> span.period_cycles.to_u128().times_wrap()
+	total = remainder.to_u128().plus_wrap(covered_cycles.times_wrap(48000))
 	host_frames = (total // 16_777_216).to_u64_wrap()
 	{ host_frames, remainder: total.mod_by(16_777_216).to_u64_wrap() }
 }
