@@ -10,8 +10,6 @@ import rr.Draw
 import rr.Texture
 import rr.Assets
 import rr.Trace
-import rr.Files
-import rr.Task
 
 import gba.Machine
 import gba.Save
@@ -19,7 +17,7 @@ import gba.Save
 import AudioOutput
 import Input
 import FramePacing
-import SaveFormat
+import SaveManager
 
 Model : {
 	machine : Machine,
@@ -28,16 +26,12 @@ Model : {
 	frame_pacing : FramePacing,
 	paused : Bool,
 	layout_pick : U64,
-	save_dir : Files.Dir,
-	save_status : [Idle, Saving, Failed(Files.WriteError)],
-	last_save_attempt_ns : U64,
+	save_manager : SaveManager,
 	closing : Bool,
 	audio : AudioOutput,
 }
 
-Msg : [
-	SaveFinished(Try({ time : U64, ecc : List(U8) }, Files.WriteError)),
-]
+Msg : SaveManager.WriteResult
 
 program = { init!, update!, render! }
 
@@ -56,7 +50,7 @@ init! = App.init(
 		bios = dir.read_bytes!("bios.bin")?
 		rom = dir.read_bytes_with!({ path: "game.gba", max_bytes: 64 * 1024 * 1024 })? # Thx Luke
 		kind = Save.detect_save_type(rom)
-		save = load_save!(dir, kind)?
+		{ manager, save } = SaveManager.init!(dir, kind)?
 		machine = Machine.init(bios, rom, save)?
 
 		texture = Assets.generate_color_texture!({
@@ -73,9 +67,7 @@ init! = App.init(
 			frame_pacing: FramePacing.init(),
 			paused: False,
 			layout_pick: 0,
-			save_dir: dir,
-			save_status: Idle,
-			last_save_attempt_ns: 0,
+			save_manager: manager,
 			closing: False,
 			audio: AudioOutput.init!() ? PcmOpenFailed,
 		})
@@ -89,10 +81,11 @@ update! = |old_model, input, _io| {
 		NoRequest if !input.devices.is_key_pressed(KeyEscape) => received
 		Requested | NoRequest => { ..received, closing: True }
 	}
-	# if (input.window.close_requested or input.devices.key_pressed(KeyEscape)) { ..received, closing: True } else received
-	if (nxt.closing) return finish_close!(nxt, input)
 
-	model = if (save_due(nxt, input.time.monotonic_nanos)) start_save!(nxt, input)? else nxt
+	if (nxt.closing) return finish_close!(nxt, input)
+	host_ns = input.time.monotonic_nanos
+	save_due = SaveManager.is_due(nxt.save_manager, nxt.machine.get_save(), host_ns)
+	model = if (save_due) start_save!(nxt, input)? else nxt
 	if input.devices.is_key_pressed(KeyP) {
 		new_pause = !model.paused
 		Ok({
@@ -102,9 +95,9 @@ update! = |old_model, input, _io| {
 		})
 	} else if input.devices.is_key_pressed(KeyLeftAlt) or input.devices.is_key_pressed(KeyRightAlt) {
 		Ok({ ..model, layout_pick: Input.next_layout(model.layout_pick) })
+	} else if model.paused {
+		Ok(model)
 	} else {
-		if (model.paused) return Ok(model)
-		host_ns = input.time.monotonic_nanos
 		gba_cycles = Machine.get_time(model.machine)
 
 		pressed = Input.pressed(model.layout_pick, input.devices)?
@@ -137,7 +130,7 @@ render! = |model, frame| {
 			color: Color.red,
 		})
 	}
-	match model.save_status {
+	match model.save_manager.get_status() {
 		Failed(_) => frame.text_at!({
 			position: { x: 10, y: 40 },
 			text: "Save failed; retrying...",
@@ -155,83 +148,33 @@ render! = |model, frame| {
 	Ok({})
 }
 
-load_save! : Files.Dir, Save.Kind => Try(Save, _)
-load_save! = |dir, kind| {
-	match dir.read_bytes!("game.sav") {
-		Err(NotFound) => Ok(Save.init(kind))
-		Err(e) => Err(e)
-		Ok(save) => {
-			bytes = match dir.read_bytes!("game.sav.meta") {
-				Err(NotFound) => save
-				Err(e) => return Err(e)
-				Ok(meta) => {
-					ecc = SaveFormat.decode_save_meta(meta, save.len())?
-					Save.repair_save(kind, save, ecc)?
-				}
-			}
-			Save.from_save(kind, bytes)
-		}
+apply_save_update : SaveManager.Update, Model -> Model
+apply_save_update = |{ manager, mark_saved }, model| {
+	match mark_saved {
+		None => { ..model, save_manager: manager }
+		Some(info) => { ..model, save_manager: manager, machine: Machine.mark_saved(model.machine, info) }
 	}
 }
 
-write_save! : Files.Dir,
-{
-	save : List(U8),
-	pending_meta : List(U8),
-	complete_meta : List(U8),
-} => Try({}, Files.WriteError)
-write_save! = |dir, cxt| {
-	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.pending_meta })?
-	dir.write_bytes!({ path: "game.sav", contents: cxt.save })?
-	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.complete_meta })
-}
+apply_save_message : Model, Msg -> Model
+apply_save_message = |model, msg| SaveManager.finish(model.save_manager, msg) |> apply_save_update(model)
 
 start_save! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength])
 start_save! = |model, input| {
-	if (model.save_status == Saving) return Ok(model)
-	save = model.machine.get_save()
-	bytes = match save.bytes_for_save() {
-		None => return Ok(model)
-		Some(payload) => payload
-	}
-	saved = save.get_saved()
-	new_ecc = Save.gen_ecc_of_save(bytes)
-	match (model.save_status, saved) {
-		(Idle, Some(info)) if info.ecc == new_ecc => {
-			return Ok({
-				..model,
-				machine: Machine.mark_saved(model.machine, { ..info, time: input.time.monotonic_nanos }),
-			})
-		}
-		_ => {}
-	}
-	cxt = {
-		save: bytes,
-		pending_meta: SaveFormat.encode_save_meta(new_ecc, Pending, bytes.len())?,
-		complete_meta: SaveFormat.encode_save_meta(new_ecc, Complete, bytes.len())?,
-	}
-	Task.spawn!(
-		input,
-		|| SaveFinished(
-			write_save!(model.save_dir, cxt)
-				.map_ok(|_| { time: input.time.monotonic_nanos, ecc: new_ecc }),
-		),
-	)
-	Ok({
-		..model,
-		save_status: Saving,
-		last_save_attempt_ns: input.time.monotonic_nanos,
-	})
+	SaveManager.start!(model.save_manager, model.machine.get_save(), input, |result| result)?
+		|> apply_save_update(model)
+		|> Ok
 }
 
 finish_close! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength, Exit(I64)])
 finish_close! = |model, input| {
-	match model.save_status {
+	save = model.machine.get_save()
+	match model.save_manager.get_status() {
 		Saving => Ok(model)
-		Failed(_) if !save_due(model, input.time.monotonic_nanos) => Ok(model)
+		Failed(_) if !SaveManager.is_due(model.save_manager, save, input.time.monotonic_nanos) => Ok(model)
 		_ => {
 			m = start_save!(model, input)?
-			if (m.save_status == Idle) Err(Exit(0)) else Ok(m)
+			if (m.save_manager.get_status() == Idle) Err(Exit(0)) else Ok(m)
 		}
 	}
 }
@@ -288,28 +231,4 @@ rgb555_to_rgba = |pixel| {
 	b = channel5_to8(pixel.shr_wrap(10).bitwise_and(0b1_1111))
 
 	Color.rgba(r, g, b, 255)
-}
-
-apply_save_message : Model, Msg -> Model
-apply_save_message = |model, msg| {
-	match msg {
-		SaveFinished(Ok(info)) => {
-			..model,
-			save_status: Idle,
-			machine: Machine.mark_saved(model.machine, info),
-		}
-		SaveFinished(Err(e)) => { ..model, save_status: Failed(e) }
-	}
-}
-
-save_due : Model, U64 -> Bool
-save_due = |model, time| {
-	match model.save_status {
-		Saving => False
-		Failed(_) => time - model.last_save_attempt_ns >= 1_000_000_000
-		Idle => match model.machine.get_save().get_saved() {
-			None => True
-			Some(info) => time - info.time >= 1_000_000_000
-		}
-	}
 }

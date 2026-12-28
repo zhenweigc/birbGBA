@@ -96,8 +96,8 @@ Bus := {
 	restore_memory_view : (Bus, MemoryView) -> Bus
 	restore_memory_view = |(bus, mv)| { ..bus, ewram: mv.ewram, iwram: mv.iwram }
 
-	set_sram_info : Bus, { time : U64, ecc : List(U8) } -> Bus
-	set_sram_info = |bus, saved| { ..bus, save: Save.mark_saved(bus.save, Some(saved)) }
+	mark_saved : Bus, Save.SavedInfo -> Bus
+	mark_saved = |bus, saved| { ..bus, save: Save.mark_saved(bus.save, Some(saved)) }
 
 	read_bios_word : List(U8), U32, BusTypes.ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
 	read_bios_word = |bios, addr, cxt| {

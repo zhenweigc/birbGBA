@@ -70,8 +70,8 @@ Machine :: {
 	get_save : Machine -> Save
 	get_save = |m| m.bus.save
 
-	mark_saved : Machine, { time : U64, ecc : List(U8) } -> Machine
-	mark_saved = |m, info| { ..m, bus: Bus.set_sram_info(m.bus, info) }
+	mark_saved : Machine, Save.SavedInfo -> Machine
+	mark_saved = |m, info| { ..m, bus: Bus.mark_saved(m.bus, info) }
 
 	process_next_event : Machine -> Try((Machine, U8), _)
 	process_next_event = |m| {

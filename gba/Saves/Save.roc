@@ -5,6 +5,7 @@ import FLASH
 
 Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 	Kind : [EEPROM, SRAM, FLASH(FLASH.Size), Unrecognized]
+	SavedInfo : { time : U64, ecc : List(U8) }
 
 	init : Kind -> Save
 	init = |kind| {
@@ -54,7 +55,7 @@ Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 		)
 	}
 
-	get_saved : Save -> [None, Some({ time : U64, ecc : List(U8) })]
+	get_saved : Save -> [None, Some(SavedInfo)]
 	get_saved = |sav| {
 		match sav {
 			SRAM(x) => SRAM.get_saved(x)
@@ -63,7 +64,7 @@ Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 		}
 	}
 
-	mark_saved : Save, [None, Some({ time : U64, ecc : List(U8) })] -> Save
+	mark_saved : Save, [None, Some(SavedInfo)] -> Save
 	mark_saved = |sav, given| {
 		match sav {
 			SRAM(x) => SRAM(SRAM.set_saved(x, given))
