@@ -12,14 +12,14 @@ import rr.Assets
 import rr.Trace
 import rr.Files
 import rr.Task
-import rr.Audio
 
 import gba.Machine
 import gba.Save
-import gba.SoundTypes
 
+import AudioOutput
 import Input
 import FramePacing
+import SaveFormat
 
 Model : {
 	machine : Machine,
@@ -32,9 +32,7 @@ Model : {
 	save_status : [Idle, Saving, Failed(Files.WriteError)],
 	last_save_attempt_ns : U64,
 	closing : Bool,
-	pcm_remainder : U64,
-	pcm_pending : List(I16),
-	pcm_stream : Audio.PcmStream,
+	audio : AudioOutput,
 }
 
 Msg : [
@@ -79,9 +77,7 @@ init! = App.init(
 			save_status: Idle,
 			last_save_attempt_ns: 0,
 			closing: False,
-			pcm_remainder: 0,
-			pcm_pending: [],
-			pcm_stream: Audio.open_pcm_stream!({}) ? PcmOpenFailed,
+			audio: AudioOutput.init!() ? PcmOpenFailed,
 		})
 	},
 )
@@ -169,7 +165,7 @@ load_save! = |dir, kind| {
 				Err(NotFound) => save
 				Err(e) => return Err(e)
 				Ok(meta) => {
-					ecc = decode_save_meta(meta, save.len())?
+					ecc = SaveFormat.decode_save_meta(meta, save.len())?
 					Save.repair_save(kind, save, ecc)?
 				}
 			}
@@ -211,8 +207,8 @@ start_save! = |model, input| {
 	}
 	cxt = {
 		save: bytes,
-		pending_meta: encode_save_meta(new_ecc, Pending, bytes.len())?,
-		complete_meta: encode_save_meta(new_ecc, Complete, bytes.len())?,
+		pending_meta: SaveFormat.encode_save_meta(new_ecc, Pending, bytes.len())?,
+		complete_meta: SaveFormat.encode_save_meta(new_ecc, Complete, bytes.len())?,
 	}
 	Task.spawn!(
 		input,
@@ -242,11 +238,11 @@ finish_close! = |model, input| {
 
 advance_due! : Model, U64, U8 => Try(Model, _)
 advance_due! = |model, target_cycles, frames_left| {
-	leftover = submit_pcm_blocks!(model.pcm_stream, model.pcm_pending) ? PcmSubmissionFailed
+	audio = model.audio.flush!() ? PcmSubmissionFailed
 
-	# A full 1024 block -> Queue full; hence do not advance video to avoid vid-sound split
-	if leftover.len() >= 1024 or frames_left == 0 or model.next_vblank > target_cycles {
-		return Ok({ ..model, pcm_pending: leftover })
+	# Do not advance video to avoid vid-sound split
+	if audio.has_full_block() or frames_left == 0 or model.next_vblank > target_cycles {
+		return Ok({ ..model, audio })
 	}
 
 	zone_run = Trace.begin!("machine.run_until")
@@ -254,19 +250,11 @@ advance_due! = |model, target_cycles, frames_left| {
 	Trace.end!(zone_run)
 	result = pending?
 	(drained, spans) = Machine.take_pending_pcm(result.machine) # take sound samples out
-	pcm = spans.fold(
-		{ remainder: model.pcm_remainder, samples: leftover },
-		|state, span| {
-			{ host_frames, remainder } = count_48k_frames(span, state.remainder)
-			{
-				remainder,
-				samples: append_pcm_frames(state.samples, span.sample, host_frames),
-			}
-		},
-	)
 
-	unsubmitted = submit_pcm_blocks!(model.pcm_stream, pcm.samples) ? PcmSubmissionFailed
-	advanced = { ..model, machine: drained, pcm_remainder: pcm.remainder, pcm_pending: unsubmitted }
+	appended_audio = AudioOutput.append(audio, spans)
+	flushed_audio = AudioOutput.flush!(appended_audio) ? PcmSubmissionFailed
+
+	advanced = { ..model, machine: drained, audio: flushed_audio }
 	match result.reason {
 		ReachedTarget => {
 			zone_pixels = Trace.begin!("framebuffer.rgba")
@@ -314,34 +302,6 @@ apply_save_message = |model, msg| {
 	}
 }
 
-encode_save_meta : List(U8), [Pending, Complete], U64 -> Try(List(U8), [InvalidEccLength])
-encode_save_meta = |ecc, state, byte_len| {
-	if (ecc.len() != Save.ecc_len_for(byte_len)) return Err(InvalidEccLength)
-	header = "BGSV".to_utf8().append(1).append(if (state == Pending) 0 else 1)
-	Ok(header.concat(ecc))
-}
-
-decode_save_meta : List(U8),
-U64 -> Try(
-	List(U8),
-	[
-		InvalidMetaLength,
-		InvalidMetaMagic,
-		UnsupportedMetaVersion,
-		InvalidMetaState,
-		IncompleteSave,
-		OutOfBounds,
-	],
-)
-decode_save_meta = |meta, len_of_save| {
-	if (meta.len() != (Save.ecc_len_for(len_of_save).plus_wrap(6))) return Err(InvalidMetaLength)
-	if (meta.take_first(4) != "BGSV".to_utf8()) return Err(InvalidMetaMagic)
-	if (meta.get(4)? != 1) return Err(UnsupportedMetaVersion)
-	if (meta.get(5)? == 0) return Err(IncompleteSave)
-	if (meta.get(5)? > 1) return Err(InvalidMetaState)
-	Ok(meta.drop_first(6))
-}
-
 save_due : Model, U64 -> Bool
 save_due = |model, time| {
 	match model.save_status {
@@ -351,35 +311,5 @@ save_due = |model, time| {
 			None => True
 			Some(info) => time - info.time >= 1_000_000_000
 		}
-	}
-}
-
-count_48k_frames : SoundTypes.PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
-count_48k_frames = |span, remainder| {
-	covered_cycles = span.frames.to_u128() |> span.period_cycles.to_u128().times_wrap()
-	total = remainder.to_u128().plus_wrap(covered_cycles.times_wrap(48000))
-	host_frames = (total // 16_777_216).to_u64_wrap()
-	{ host_frames, remainder: total.mod_by(16_777_216).to_u64_wrap() }
-}
-
-append_pcm_frames : List(I16), SoundTypes.StereoSample, U64 -> List(I16)
-append_pcm_frames = |samples, cur_stereo_sample, host_frames| {
-	if (host_frames == 0) return samples
-	List.repeat({}, host_frames)
-		|> List.fold(samples, |acc, _| acc.append(cur_stereo_sample.left).append(cur_stereo_sample.right))
-}
-
-submit_pcm_blocks! : Audio.PcmStream, List(I16) => Try(List(I16), _)
-submit_pcm_blocks! = |stream, pending| {
-	if (pending.len() < 1024) return Ok(pending)
-	out = pending.take_first(1024)
-	match stream.submit!(out) {
-		Ok({}) => {
-			nxt = pending.drop_first(1024)
-			if (nxt.len() < 1024) return Ok(nxt)
-			submit_pcm_blocks!(stream, nxt)
-		}
-		Err(QueueFull) => Ok(pending)
-		Err(e) => Err(e)
 	}
 }
