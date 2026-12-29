@@ -58,8 +58,8 @@ Make sure the recommended Roc compiler and GNU Make(how can one Linux distro not
 |---|---|
 | `make frontend` | Build the graphical frontend (`window`) |
 | `make headless` | Build the headless runner (`runner`) |
-| `make check` | Check both applications |
-| `make clean` | Remove build outputs |
+| `make check` | Types & Syntax check |
+| `make clean` | Remove build bins |
 
 Or if you are using windows like me, well bud just run:
 

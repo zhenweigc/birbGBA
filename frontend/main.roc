@@ -131,20 +131,20 @@ render! = |model, frame| {
 		})
 	}
 	match model.save_manager.get_status() {
-		Failed(_) => frame.text_at!({
+		Failed(e) => frame.text_at!({
 			position: { x: 10, y: 40 },
-			text: "Save failed; retrying...",
+			text: "Save failed: ${Str.inspect(e)}; retrying...",
+			size: 20,
+			color: Color.red,
+		})
+		_ if model.closing => frame.text_at!({
+			position: { x: 10, y: 40 },
+			text: "Saving before exit...",
 			size: 20,
 			color: Color.red,
 		})
 		_ => {}
 	}
-	if (model.closing) frame.text_at!({
-		position: { x: 10, y: 40 },
-		text: "Saving before exit...",
-		size: 20,
-		color: Color.red,
-	})
 	Ok({})
 }
 
