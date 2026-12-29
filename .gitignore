@@ -1,7 +1,12 @@
 .zig-cache/
 .vscode/
+games/
+testroms/
+/.prev.*/
 *.bin
 /runner
+/runner.dev
+/runner.old*
 /window
 /window.dev
 /window.old*

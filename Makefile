@@ -33,14 +33,30 @@ debug:
 watch:
 	$(ROC) check --watch $(FRONTEND)
 
-frontend:
-	$(ROC) build $(ROCFLAGS) --output=$(FRONTENDBIN) $(FRONTEND)
+REV ?= HEAD^
 
-headless:
-	$(ROC) build $(ROCFLAGS) --output=$(HEADLESSBIN) $(HEADLESS)
+.PHONY: prev
+prev:
+	@:
+
+frontend: ENTRY := $(FRONTEND)
+frontend: BIN := $(FRONTENDBIN)
+headless: ENTRY := $(HEADLESS)
+headless: BIN := $(HEADLESSBIN)
+
+frontend headless:
+ifeq ($(filter prev,$(MAKECMDGOALS)),)
+	$(ROC) build $(ROCFLAGS) --output=$(BIN) $(ENTRY)
+else
+	@set -eu; tmp=$$(mktemp -d ./.prev.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	git archive --format=tar -o "$$tmp/src.tar" "$(REV)"; \
+	tar -xf "$$tmp/src.tar" -C "$$tmp"; \
+	(cd "$$tmp" && $(ROC) build $(ROCFLAGS) --output=$(BIN) $(ENTRY)); \
+	mv -v "$$tmp/$(BIN)" "$(BIN).old"
+endif
 
 fmt:
 	$(ROC) fmt .
 
 clean:
-	rm -f $(HEADLESSBIN) $(FRONTENDBIN) $(FRONTENDBIN).debug
+	rm -f $(HEADLESSBIN) $(FRONTENDBIN) $(FRONTENDBIN).debug $(HEADLESSBIN).old $(FRONTENDBIN).old

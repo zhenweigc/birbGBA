@@ -184,12 +184,13 @@ advance_due! = |model, target_cycles, frames_left| {
 	audio = model.audio.flush!() ? PcmSubmissionFailed
 
 	# Do not advance video to avoid vid-sound split
-	if audio.has_full_block() or frames_left == 0 or model.next_vblank > target_cycles {
+	if audio.has_full_block() or frames_left == 0 or Machine.get_time(model.machine) >= target_cycles {
 		return Ok({ ..model, audio })
 	}
 
 	zone_run = Trace.begin!("machine.run_until")
-	pending = Machine.run_until(model.machine, model.next_vblank, 50_000000)
+	pending =
+		Machine.run_until(model.machine, target_cycles.min(model.next_vblank), 50_000000)
 	Trace.end!(zone_run)
 	result = pending?
 	(drained, spans) = Machine.take_pending_pcm(result.machine) # take sound samples out
@@ -198,7 +199,8 @@ advance_due! = |model, target_cycles, frames_left| {
 	flushed_audio = AudioOutput.flush!(appended_audio) ? PcmSubmissionFailed
 
 	advanced = { ..model, machine: drained, audio: flushed_audio }
-	match result.reason {
+	match result.reason { # Do not go to the nxt branch until vblank reached to avoid rendering error
+		ReachedTarget if Machine.get_time(drained) < model.next_vblank => Ok(advanced)
 		ReachedTarget => {
 			zone_pixels = Trace.begin!("framebuffer.rgba")
 			pixels = Machine.get_framebuffer(drained).map(rgb555_to_rgba)
