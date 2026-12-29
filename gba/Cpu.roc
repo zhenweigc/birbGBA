@@ -3,7 +3,7 @@ import Memory/BusSignals
 import Memory/BusTypes
 import Memory/MemoryRegion
 import Cpu/ARM7TDMI
-import Cpu/CpuTypes
+import Cpu/CpuTypes exposing [EngineState, FetchState, GamePakPrefetch, Pipeline, PrefetchFields]
 import Bus
 
 BlockPhase : [Fetch, AfterDataAccess(ARM7TDMI.Execution_state)]
@@ -30,7 +30,7 @@ Cpu := {
 	get_core : Cpu -> ARM7TDMI
 	get_core = |c| c.hot.core
 
-	data_read_context : ARM7TDMI, CpuTypes.Pipeline, BusSignals -> BusTypes.ReadContext
+	data_read_context : ARM7TDMI, Pipeline, BusSignals -> BusTypes.ReadContext
 	data_read_context = |core, pipe, signal| {
 		thumb = ARM7TDMI.is_thumb(core)
 		{
@@ -68,7 +68,7 @@ Cpu := {
 
 	# Cpu got the opcode from a new or already in-flight Game Pak read
 	# Start prefetching right after that opcode
-	start_prefetch_stream_after_rom_fetch : U16, U32, BusTypes.HalfOrWord -> CpuTypes.GamePakPrefetch
+	start_prefetch_stream_after_rom_fetch : U16, U32, BusTypes.HalfOrWord -> GamePakPrefetch
 	start_prefetch_stream_after_rom_fetch = |waitcnt, fetched_addr, width| {
 		nxt_addr = if (width == W16) fetched_addr + 2 else fetched_addr + 4
 		match start_prefetch_fill(waitcnt, nxt_addr) {
@@ -78,7 +78,7 @@ Cpu := {
 		}
 	}
 
-	advance_prefetch_stream : CpuTypes.GamePakPrefetch, U16, U64 -> CpuTypes.GamePakPrefetch
+	advance_prefetch_stream : GamePakPrefetch, U16, U64 -> GamePakPrefetch
 	advance_prefetch_stream = |pref, waitcnt, idle_cycles| {
 		if (idle_cycles == 0) return pref
 		match pref {
@@ -127,7 +127,7 @@ Cpu := {
 
 	# Do not confuse with CPU pipeline
 	# This is Cpu consuming a prefetched halfword by Bus of Game Pak ROM
-	take_prefetched_opcode_halfword : CpuTypes.GamePakPrefetch, U32 -> [Ready(CpuTypes.GamePakPrefetch), WaitForFill(U64), Nothing]
+	take_prefetched_opcode_halfword : GamePakPrefetch, U32 -> [Ready(GamePakPrefetch), WaitForFill(U64), Nothing]
 	take_prefetched_opcode_halfword = |pref, addr_requested| {
 		match pref {
 			Nothing => Nothing
@@ -143,12 +143,12 @@ Cpu := {
 		}
 	}
 
-	plan_fetch16_fields : CpuTypes.PrefetchFields,
+	plan_fetch16_fields : PrefetchFields,
 	U16,
 	U32,
 	ARM7TDMI.ReqKind -> {
 		cycles : U64,
-		next_prefetch : CpuTypes.PrefetchFields,
+		next_prefetch : PrefetchFields,
 	}
 	# So the Cpu decided to read addr_requested, fair
 	# How many cycles needed? What happen to the FIFO of GamePak prefetcher?
@@ -185,12 +185,12 @@ Cpu := {
 		}
 	}
 
-	plan_fetch32_fields : CpuTypes.PrefetchFields,
+	plan_fetch32_fields : PrefetchFields,
 	U16,
 	U32,
 	ARM7TDMI.ReqKind -> {
 		cycles : U64,
-		next_prefetch : CpuTypes.PrefetchFields,
+		next_prefetch : PrefetchFields,
 	}
 	plan_fetch32_fields = |f, waitcnt, addr_requested, req_kind| {
 		pref = prefetch_from_fields(f)
@@ -241,20 +241,20 @@ Cpu := {
 		}
 	}
 
-	advance_prefetch_fields : CpuTypes.PrefetchFields, U16, U64 -> CpuTypes.PrefetchFields
+	advance_prefetch_fields : PrefetchFields, U16, U64 -> PrefetchFields
 	advance_prefetch_fields = |f, waitcnt, cycles| {
 		prefetch_from_fields(f)
 			|> advance_prefetch_stream(waitcnt, cycles)
 			|> prefetch_to_fields(f.force_next_rom_fetch_nonseq)
 	}
 
-	plan_cpu_data_access_fields : CpuTypes.PrefetchFields,
+	plan_cpu_data_access_fields : PrefetchFields,
 	U16,
 	U32,
 	U32,
 	U64 -> {
 		cycles : U64,
-		next_prefetch : CpuTypes.PrefetchFields,
+		next_prefetch : PrefetchFields,
 	}
 	plan_cpu_data_access_fields = |f, waitcnt, pc, addr, base_cycles| {
 		region = addr.shr_wrap(24)
@@ -282,7 +282,7 @@ Cpu := {
 	run_block : Bus.MemoryView, CpuTypes.RunState, CpuTypes.Limits, Bool -> Try(BlockResult, _)
 	run_block = |mv, rs, limits, irq_asserted| {
 		# Pass MemoryView explicitly to reduce per-instruction MemoryView RC overhead.
-		loop : Bus.MemoryView, ARM7TDMI, CpuTypes.EngineState, BlockPhase, U32, U64, [None, At(U64)] -> Try(BlockResult, _)
+		loop : Bus.MemoryView, ARM7TDMI, EngineState, BlockPhase, U32, U64, [None, At(U64)] -> Try(BlockResult, _)
 		loop = |
 			current_mv,
 			core,
@@ -603,11 +603,11 @@ Cpu := {
 	}
 
 	take_opcode : Bus.MemoryView,
-	CpuTypes.EngineState,
+	EngineState,
 	U32,
 	Bool,
 	U64 -> Try(
-		CpuTypes.FetchResult(CpuTypes.EngineState),
+		CpuTypes.FetchResult(EngineState),
 		_,
 	)
 	take_opcode = |mv, fs, pc, is_thumb, event_at| {
@@ -644,12 +644,12 @@ Cpu := {
 	}
 
 	fetch_opcode : Bus.MemoryView,
-	CpuTypes.FetchState,
+	FetchState,
 	U32,
 	BusTypes.HalfOrWord,
 	BusTypes.ReqKind,
 	U64 -> Try(
-		CpuTypes.FetchResult(CpuTypes.FetchState),
+		CpuTypes.FetchResult(FetchState),
 		_,
 	)
 	fetch_opcode = |mv, rs, addr, width, req_kind, event_at| {
@@ -721,11 +721,11 @@ Cpu := {
 	}
 
 	reload_pipeline : Bus.MemoryView,
-	CpuTypes.FetchState,
+	FetchState,
 	U32,
 	Bool,
 	U64 -> Try(
-		[Reloaded(CpuTypes.FetchState, CpuTypes.ReadyPipeline), NeedsSlow],
+		[Reloaded(FetchState, CpuTypes.ReadyPipeline), NeedsSlow],
 		_,
 	)
 	reload_pipeline = |mv, fs, cur_pc, is_thumb, event_at| {
@@ -757,7 +757,7 @@ Cpu := {
 		)
 	}
 
-	pipeline_open_bus : U32, Bool, CpuTypes.Pipeline -> [None, Value(U32)]
+	pipeline_open_bus : U32, Bool, Pipeline -> [None, Value(U32)]
 	pipeline_open_bus = |pc, isThumb, pipeline| {
 		if isThumb {
 			thumb_open_bus_candidate(pc, pipeline)
@@ -786,7 +786,7 @@ fetch_cycles = |wait_cnt, addr, width, req_kind| {
 	if (addr >= 0x4000 and addr < 0x100_0000) 1 else Bus.access_cycles(wait_cnt, BusTypes.to_bus_width(width), addr, req_kind)
 }
 
-finish_block : ARM7TDMI, CpuTypes.EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, [None, At(U64)] -> BlockResult
+finish_block : ARM7TDMI, EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, [None, At(U64)] -> BlockResult
 finish_block = |core, engine, actions_completed, exit_reason, mv, dma_schedule_at| {
 	{ # Literally just put pieces back, nothing special
 		state: {
@@ -805,7 +805,7 @@ finish_block = |core, engine, actions_completed, exit_reason, mv, dma_schedule_a
 	}
 }
 
-arm_open_bus_candidate : CpuTypes.Pipeline -> [None, Value(U32)]
+arm_open_bus_candidate : Pipeline -> [None, Value(U32)]
 arm_open_bus_candidate = |pipe| {
 	match pipe {
 		Ready({ second: Opcode(word), .. }) => Value(word)
@@ -814,7 +814,7 @@ arm_open_bus_candidate = |pipe| {
 }
 
 # https://problemkaputt.de/gbatek-gba-unpredictable-things.htm
-thumb_open_bus_candidate : U32, CpuTypes.Pipeline -> [None, Value(U32)]
+thumb_open_bus_candidate : U32, Pipeline -> [None, Value(U32)]
 thumb_open_bus_candidate = |pc, pipe| {
 	match pipe { # word* seems to be U32, but hey it's thumb, so....
 		Ready({ first, second: Opcode(word2), .. }) => {
@@ -841,7 +841,7 @@ thumb_open_bus_candidate = |pc, pipe| {
 	}
 }
 
-mark_fetch_nonsequential : CpuTypes.Pipeline -> CpuTypes.Pipeline
+mark_fetch_nonsequential : Pipeline -> Pipeline
 mark_fetch_nonsequential = |pipeline| {
 	match pipeline {
 		Empty => Empty
@@ -850,7 +850,7 @@ mark_fetch_nonsequential = |pipeline| {
 }
 
 # Ah yes, here we go again or else frame rate goes to hell
-prefetch_to_fields : CpuTypes.GamePakPrefetch, Bool -> CpuTypes.PrefetchFields
+prefetch_to_fields : GamePakPrefetch, Bool -> PrefetchFields
 prefetch_to_fields = |pref, force_next_rom_fetch_nonseq| match pref {
 	Nothing => { head_addr: 0, ready_count: 0, fill_left: 0, force_next_rom_fetch_nonseq }
 	Stream({ head_addr, ready_count, in_flight }) => {
@@ -862,7 +862,7 @@ prefetch_to_fields = |pref, force_next_rom_fetch_nonseq| match pref {
 	}
 }
 
-prefetch_from_fields : CpuTypes.PrefetchFields -> CpuTypes.GamePakPrefetch
+prefetch_from_fields : PrefetchFields -> GamePakPrefetch
 prefetch_from_fields = |f| {
 	if (f.head_addr == 0) return Nothing
 

@@ -1,8 +1,8 @@
 import ../Utils/Bits
-import SoundTypes
+import SoundTypes exposing [WavePhase]
 
 SoundWave :: {}.{
-	wave_advance_phase : U16, U16, SoundTypes.WavePhase, U64, List(U8) -> SoundTypes.WavePhase
+	wave_advance_phase : U16, U16, WavePhase, U64, List(U8) -> WavePhase
 	wave_advance_phase = |sound3_cntl, sound3_cntx, phase, elapsed_cycles, wave_ram| {
 		frequency_timer = phase.frequency_timer
 		if elapsed_cycles < frequency_timer.to_u64() {

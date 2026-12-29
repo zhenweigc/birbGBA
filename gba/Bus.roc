@@ -1,7 +1,7 @@
 import Utils/Bits
 import Video/DisplayRegs
 import Saves/Save
-import Memory/BusTypes
+import Memory/BusTypes exposing [ReadContext, ReadPurpose, ReqKind, Width, WritePurpose]
 import Memory/BusSignals
 import Memory/MemoryRegion
 import IoRegs
@@ -99,7 +99,7 @@ Bus := {
 	mark_saved : Bus, Save.SavedInfo -> Bus
 	mark_saved = |bus, saved| { ..bus, save: Save.mark_saved(bus.save, Some(saved)) }
 
-	read_bios_word : List(U8), U32, BusTypes.ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
+	read_bios_word : List(U8), U32, ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
 	read_bios_word = |bios, addr, cxt| {
 		if (cxt.bios_readable) return read_le32(bios, addr.bitwise_and(0xFFFFFFFC))
 		match cxt.bios_latch { # Basically it will be a No, and it is time to return the previous val
@@ -110,8 +110,8 @@ Bus := {
 
 	read8 : Bus,
 	U32,
-	BusTypes.ReqKind,
-	BusTypes.ReadContext -> Try(
+	ReqKind,
+	ReadContext -> Try(
 		ReadResult(U8, Bus),
 		[
 			OutOfBounds,
@@ -181,7 +181,7 @@ Bus := {
 	read_view8 : MemoryView,
 	U32,
 	BusSignals.RomSource,
-	BusTypes.ReadContext -> Try(
+	ReadContext -> Try(
 		ViewReadResult(U8),
 		_,
 	)
@@ -230,7 +230,7 @@ Bus := {
 	write8 : Bus,
 	U32,
 	U8,
-	BusTypes.ReqKind -> Try(
+	ReqKind -> Try(
 		Bus,
 		[OutOfBounds, UnsupportedIORegOffset(U32)],
 	)
@@ -314,9 +314,9 @@ Bus := {
 	read16 : Bus,
 	U32,
 	U8,
-	BusTypes.ReadPurpose,
-	BusTypes.ReqKind,
-	BusTypes.ReadContext -> Try(
+	ReadPurpose,
+	ReqKind,
+	ReadContext -> Try(
 		ReadResult(U16, Bus),
 		[
 			OutOfBounds,
@@ -397,7 +397,7 @@ Bus := {
 	read_view16 : MemoryView,
 	U32,
 	BusSignals.RomSource,
-	BusTypes.ReadContext -> Try(
+	ReadContext -> Try(
 		ViewReadResult(U16),
 		_,
 	)
@@ -447,8 +447,8 @@ Bus := {
 	U32,
 	U8,
 	U16,
-	BusTypes.WritePurpose,
-	BusTypes.ReqKind -> Try(
+	WritePurpose,
+	ReqKind -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -532,9 +532,9 @@ Bus := {
 	read32 : Bus,
 	U32,
 	U8,
-	BusTypes.ReadPurpose,
-	BusTypes.ReqKind,
-	BusTypes.ReadContext -> Try(
+	ReadPurpose,
+	ReqKind,
+	ReadContext -> Try(
 		ReadResult(U32, Bus),
 		[
 			OutOfBounds,
@@ -612,7 +612,7 @@ Bus := {
 	read_view32 : MemoryView,
 	U32,
 	BusSignals.RomSource,
-	BusTypes.ReadContext -> Try(
+	ReadContext -> Try(
 		ViewReadResult(U32),
 		_,
 	)
@@ -659,8 +659,8 @@ Bus := {
 	U32,
 	U8,
 	U32,
-	BusTypes.WritePurpose,
-	BusTypes.ReqKind -> Try(
+	WritePurpose,
+	ReqKind -> Try(
 		Bus,
 		[
 			OutOfBounds,
@@ -758,7 +758,7 @@ Bus := {
 		region == 0x2 or region == 0x3
 	}
 
-	write_view_ram : List(U8), BusTypes.Width, U32, U32 -> Try(List(U8), _)
+	write_view_ram : List(U8), Width, U32, U32 -> Try(List(U8), _)
 	write_view_ram = |memory, width, addr, cxt| {
 		if ((width == W16 and addr.mod_by(2) > 0) or (width == W32 and addr.mod_by(4) > 0))
 			return Err(MisalignedAddress(addr))
@@ -780,7 +780,7 @@ Bus := {
 		}
 	}
 
-	requires_bios : BusTypes.Width, U32 -> Bool
+	requires_bios : Width, U32 -> Bool
 	requires_bios = |width, addr| {
 		match width {
 			W8 => addr == 0x4000300 or addr == 0x4000301
@@ -791,7 +791,7 @@ Bus := {
 	# Stolen from mGBA and NoCashGBA author's tech manual
 	# https://mgba-emu.github.io/gbatek/gba.html#gbamemorymap
 	# https://mgba-emu.github.io/gbatek/gba.html#gbasystemcontrol
-	access_cycles : U16, BusTypes.Width, U32, BusTypes.ReqKind -> U64
+	access_cycles : U16, Width, U32, ReqKind -> U64
 	access_cycles = |wait_cnt, width, addr, kind| {
 		region = MemoryRegion.memory_map_decode(addr).region
 		match region {
@@ -836,7 +836,7 @@ Bus := {
 		}
 	}
 
-	base_access_cycles : Bus, BusTypes.Width, U32, BusTypes.ReqKind -> U64
+	base_access_cycles : Bus, Width, U32, ReqKind -> U64
 	base_access_cycles = |bus, width, addr, kind| {
 		wait_cnt = bus.io_regs.system.get_waitcnt()
 		access_cycles(wait_cnt, width, addr, kind)
@@ -903,7 +903,7 @@ read_gamepak16 = |rom, offset| {
 
 read_gamepak_rom : List(U8),
 U32,
-BusTypes.Width,
+Width,
 BusSignals.RomSource -> Try(
 	{ val : U32, next_offset : U32 },
 	[OutOfBounds],

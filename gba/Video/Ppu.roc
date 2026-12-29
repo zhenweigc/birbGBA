@@ -1,5 +1,5 @@
 import ../Utils/Bits
-import PpuTypes
+import PpuTypes exposing [BgRegs, ColorEffects, TextBgRegs, WindowState]
 
 Pixel : [Transparent, Color(U16)]
 
@@ -55,13 +55,13 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	List(U8),
 	List(U8),
 	U64,
-	PpuTypes.BgRegs,
+	BgRegs,
 	AffineParams,
 	AffineParams,
 	List(U8),
-	PpuTypes.WindowState,
+	WindowState,
 	U16,
-	PpuTypes.ColorEffects -> Try(
+	ColorEffects -> Try(
 		Ppu,
 		[
 			InvalidScanline(U64),
@@ -305,7 +305,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 
 	sample_text_bg : List(U8),
 	List(U8),
-	PpuTypes.TextBgRegs,
+	TextBgRegs,
 	U64,
 	U64 -> Try(
 		Pixel,
@@ -334,7 +334,7 @@ Ppu :: { framebuffer : List(U16), bg_vram_latch : U16 }.{
 	}
 }
 
-select_render_path : U16, U16, U16, PpuTypes.BgRegs -> RenderPath
+select_render_path : U16, U16, U16, BgRegs -> RenderPath
 select_render_path = |dispcnt, active_bg_mask, effect_mode, bg_rgs| {
 	if (Bits.get_seg_of_u16_certain(dispcnt, 8, 5) == 0) return Backdrop
 	if effect_mode != 0
@@ -352,7 +352,7 @@ select_render_path = |dispcnt, active_bg_mask, effect_mode, bg_rgs| {
 }
 
 mode0_fetch_scanline : List(U8),
-List(PpuTypes.TextBgRegs),
+List(TextBgRegs),
 U16,
 U64,
 U16,
@@ -396,7 +396,7 @@ mode0_fetch_scanline = |vram, bgs, active_bg_mask, row_num, mosaic, initial_latc
 
 mode0_step_bg_slot : List(U8),
 U64,
-PpuTypes.TextBgRegs,
+TextBgRegs,
 U64,
 Mode0BgFetchState,
 U16 -> Try(
@@ -480,7 +480,7 @@ is_mode0_tilemap_fetch_cycle = |cycle, hofs| {
 
 mode0_fetch_tilemap_entry : List(U8),
 U64,
-PpuTypes.TextBgRegs,
+TextBgRegs,
 U64,
 Mode0BgFetchState,
 U16 -> Try(
@@ -496,7 +496,7 @@ mode0_fetch_tilemap_entry = |vram, cycle, bg, sample_line, state, prev_latch| {
 	Ok({ state: { ..state, entry, row, pixels_left: 0 }, latch: entry })
 }
 
-mode0_map_fetch_position : U64, PpuTypes.TextBgRegs, U64 -> { entry_offset : U64, pixel_y : U64 }
+mode0_map_fetch_position : U64, TextBgRegs, U64 -> { entry_offset : U64, pixel_y : U64 }
 mode0_map_fetch_position = |cycle, bg, sample_line| {
 	width_tiles = if (Bits.get_ith_bit_u16_certain(bg.cnt, 14)) 64 else 32.U64
 	height_tiles = if (Bits.get_ith_bit_u16_certain(bg.cnt, 15)) 64 else 32.U64
@@ -927,7 +927,7 @@ sample_obj_index = |vram, dispcnt, obj, screen_x, screen_y, obj_mosaic_dy| {
 	if (final_idx == 0) Ok(Transparent) else Ok(Index(final_idx))
 }
 
-select_windows_mask : U16, PpuTypes.WindowState, U64, Bool -> U16
+select_windows_mask : U16, WindowState, U64, Bool -> U16
 select_windows_mask = |dispcnt, windows, screen_x, obj_window| {
 	if Bits.get_seg_of_u16_certain(dispcnt, 13, 3) == 0 {
 		# Effects Obj BG3 ... BG0, 1 -> Layer in the composition of this pixel
@@ -963,7 +963,7 @@ LayerCandidate,
 Bool,
 U16,
 U16,
-PpuTypes.ColorEffects,
+ColorEffects,
 Try(U16, [OutOfBounds]) -> Try(
 	U16,
 	[OutOfBounds],

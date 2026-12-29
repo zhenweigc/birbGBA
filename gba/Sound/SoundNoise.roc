@@ -1,5 +1,5 @@
 import ../Utils/Bits
-import SoundTypes
+import SoundTypes exposing [NoisePhase]
 
 SoundNoise :: {}.{
 	lfsr_step : U16, Bool -> { lfsr : U16, output_high : Bool }
@@ -14,7 +14,7 @@ SoundNoise :: {}.{
 		{ lfsr, output_high }
 	}
 
-	noise_advance_phase : U16, U32, U16, Bool, U64 -> SoundTypes.NoisePhase
+	noise_advance_phase : U16, U32, U16, Bool, U64 -> NoisePhase
 	noise_advance_phase = |sound4_cnth, frequency_timer, lfsr, output_high, elapsed_cycles| {
 		if elapsed_cycles < frequency_timer.to_u64() {
 			return { frequency_timer: frequency_timer.minus_wrap(elapsed_cycles.to_u32_wrap()), lfsr, output_high }

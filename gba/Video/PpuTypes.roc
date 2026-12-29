@@ -2,10 +2,10 @@ PpuTypes :: {}.{
 	TextBgRegs : { cnt : U16, hofs : U16, vofs : U16 }
 
 	BgRegs : {
-		bg0 : PpuTypes.TextBgRegs,
-		bg1 : PpuTypes.TextBgRegs,
-		bg2 : PpuTypes.TextBgRegs,
-		bg3 : PpuTypes.TextBgRegs,
+		bg0 : TextBgRegs,
+		bg1 : TextBgRegs,
+		bg2 : TextBgRegs,
+		bg3 : TextBgRegs,
 	}
 
 	WindowState : {

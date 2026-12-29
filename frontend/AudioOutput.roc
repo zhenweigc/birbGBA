@@ -1,6 +1,6 @@
 import rr.Audio
 
-import gba.SoundTypes
+import gba.SoundTypes exposing [PcmSpan, StereoSample]
 
 block_samples : U64
 block_samples = Audio.PcmStream.block_frames.times_wrap(2)
@@ -19,7 +19,7 @@ AudioOutput :: {
 		})
 	}
 
-	append : AudioOutput, List(SoundTypes.PcmSpan) -> AudioOutput
+	append : AudioOutput, List(PcmSpan) -> AudioOutput
 	append = |audio, spans| {
 		nxt = spans.fold(
 			{ remainder: audio.remainder, pending: audio.pending },
@@ -51,7 +51,7 @@ AudioOutput :: {
 
 }
 
-count_host_frames : SoundTypes.PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
+count_host_frames : PcmSpan, U64 -> { host_frames : U64, remainder : U64 }
 count_host_frames = |span, remainder| {
 	covered_cycles = span.frames.to_u128() |> span.period_cycles.to_u128().times_wrap()
 	total = remainder.to_u128().plus_wrap(covered_cycles.times_wrap(Audio.PcmStream.sample_rate.to_u128()))
@@ -59,7 +59,7 @@ count_host_frames = |span, remainder| {
 	{ host_frames, remainder: total.mod_by(16_777_216).to_u64_wrap() }
 }
 
-append_frames : List(I16), SoundTypes.StereoSample, U64 -> List(I16)
+append_frames : List(I16), StereoSample, U64 -> List(I16)
 append_frames = |samples, cur_stereo_sample, host_frames| {
 	if (host_frames == 0) return samples
 	List.repeat({}, host_frames)

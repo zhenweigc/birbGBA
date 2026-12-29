@@ -1,6 +1,6 @@
 import ../Utils/Bits
-import ../Memory/BusTypes
-import ../Sound/SoundTypes
+import ../Memory/BusTypes exposing [HalfOrWord]
+import ../Sound/SoundTypes exposing [FifoRequests]
 
 DMAReg : {
 	sad_l : U16,
@@ -160,7 +160,7 @@ DmaRegs :: {
 	# Follow NBA: FIFO A requests DMA1; FIFO B requests DMA2,
 	# Since they modified to this behavior more recently
 	# and called it a fix
-	trigger_fifo : DmaRegs, SoundTypes.FifoRequests -> DmaRegs
+	trigger_fifo : DmaRegs, FifoRequests -> DmaRegs
 	trigger_fifo = |rgs, requests| {
 		process : DMAReg -> DMAReg
 		process = |reg| {
@@ -272,7 +272,7 @@ DmaRegs :: {
 		or single_reg_has_ready(rgs.dma2.phase, rgs.dma2.ready_at, given_now)
 		or single_reg_has_ready(rgs.dma3.phase, rgs.dma3.ready_at, given_now)
 
-	get_reg_ready_to_io : DmaRegs, U64 -> [None, Transfer(U8, DMAReg, BusTypes.HalfOrWord)]
+	get_reg_ready_to_io : DmaRegs, U64 -> [None, Transfer(U8, DMAReg, HalfOrWord)]
 	get_reg_ready_to_io = |rgs, given_now| {
 		var $num = 0.U8
 		while $num < 4 {

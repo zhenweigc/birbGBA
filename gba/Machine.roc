@@ -1,5 +1,5 @@
 import Utils/Bits
-import Memory/BusTypes
+import Memory/BusTypes exposing [HalfOrWord, ReadContext, ReadPurpose, ReqKind, Width, WritePurpose]
 import Cpu/CpuTypes
 import Cpu/ARM7TDMI
 import Video/Ppu
@@ -804,7 +804,7 @@ batchable_timer_overflow_mask = |rgs| {
 	SoundRegs.fifo_timer_mask(rgs.sound).bitwise_not() |> remaining.bitwise_and() # Remove T0/T1 from batchable
 }
 
-timed_read : Machine, BusTypes.HalfOrWord, U32, BusTypes.ReqKind, BusTypes.ReadPurpose -> Try((Machine, U32), _)
+timed_read : Machine, HalfOrWord, U32, ReqKind, ReadPurpose -> Try((Machine, U32), _)
 timed_read = |m, width, addr, req_kind, purpose| {
 	# Should be handled by walk_memory_execution_state() rather than here.
 	if (purpose == CpuData) return Err(MissingCpuReadContext)
@@ -843,7 +843,7 @@ timed_read = |m, width, addr, req_kind, purpose| {
 			}
 			bus_signal = advanced.bus.signal
 			latch = bus_signal.get_bios_latch()
-			cxt : BusTypes.ReadContext
+			cxt : ReadContext
 			cxt = {
 				open_bus: match (purpose, bus_signal.get_access_kind()) {
 					(Dma(_), Dma(_, _, _)) => # Use the shared DMA latch only if the previous bus access was also DMA
@@ -891,13 +891,13 @@ advance_dma_cart_idle = |m, cycles| {
 	Ok({ ..advanced, cpu: { ..advanced.cpu, hot } })
 }
 
-dma_read : Machine, BusTypes.HalfOrWord, U32, BusTypes.ReqKind, BusTypes.ReadPurpose -> Try((Machine, U32), _)
+dma_read : Machine, HalfOrWord, U32, ReqKind, ReadPurpose -> Try((Machine, U32), _)
 dma_read = |m, width, addr, req_kind, purpose| {
 	aligned_addr = if (width == W16) addr.bitwise_and(0xFFFFFFFE) else addr.bitwise_and(0xFFFFFFFC)
 	timed_read(m, width, aligned_addr, req_kind, purpose) # Machine + read val
 }
 
-timed_write : Machine, BusTypes.HalfOrWord, U32, U32, BusTypes.ReqKind, BusTypes.WritePurpose -> Try(Machine, _)
+timed_write : Machine, HalfOrWord, U32, U32, ReqKind, WritePurpose -> Try(Machine, _)
 timed_write = |m, width, addr, val, req_kind, purpose| {
 	bus_width = BusTypes.to_bus_width(width)
 	cycles_needed = Bus.base_access_cycles(m.bus, bus_width, addr, req_kind)
@@ -911,7 +911,7 @@ timed_write = |m, width, addr, val, req_kind, purpose| {
 }
 
 # Write one DMA unit and complete it using the post-write register state, saves RC and memcpy :)
-finish_dma_write : Machine, BusTypes.HalfOrWord, U32, U32, BusTypes.ReqKind, U8 -> Try(Machine, _)
+finish_dma_write : Machine, HalfOrWord, U32, U32, ReqKind, U8 -> Try(Machine, _)
 finish_dma_write = |m, width, addr, val, req_kind, selection| {
 	aligned_addr = if (width == W16) addr.bitwise_and(0xFFFFFFFE) else addr.bitwise_and(0xFFFFFFFC)
 	bus_width = BusTypes.to_bus_width(width)
@@ -962,7 +962,7 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 # Move {} part out of inner match of deal_with_dma()
 # Why? Well we already have DMA selected in calling matches
 # Hence there is no point to go through all these matches all the time
-dma_run_selected_unit : Machine, [None, Channel(U8)], U8, DmaRegs.Reg, BusTypes.HalfOrWord -> Try(Machine, _)
+dma_run_selected_unit : Machine, [None, Channel(U8)], U8, DmaRegs.Reg, HalfOrWord -> Try(Machine, _)
 dma_run_selected_unit = |m, prior, next_selection, next_reg, next_width| {
 	access_kind = if (prior == Channel(next_selection)) Sequential else NonSequential
 	src_on_gamepak = next_reg.source_addr >= 0x8000000
@@ -978,7 +978,7 @@ dma_run_selected_unit = |m, prior, next_selection, next_reg, next_width| {
 	dma_transfer_selected(ready, next_selection, next_reg, next_width, read_kind, write_kind)
 }
 
-dma_transfer_selected : Machine, U8, DmaRegs.Reg, BusTypes.HalfOrWord, BusTypes.ReqKind, BusTypes.ReqKind -> Try(Machine, _)
+dma_transfer_selected : Machine, U8, DmaRegs.Reg, HalfOrWord, ReqKind, ReqKind -> Try(Machine, _)
 dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind| {
 	DmaRegs.validate_transfer(reg, selection, Starting)?
 	(after_read_m, val) = if reg.source_addr < 0x2000000 {
@@ -1032,7 +1032,7 @@ dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind
 	)
 }
 
-dma_transfer_unit : Machine, BusTypes.ReqKind, BusTypes.ReqKind -> Try(Machine, _)
+dma_transfer_unit : Machine, ReqKind, ReqKind -> Try(Machine, _)
 dma_transfer_unit = |m, req_read_kind, req_write_kind| {
 	if m.power_state == Stopped {
 		Ok(m)
@@ -1106,7 +1106,7 @@ deal_with_dma = |m| {
 }
 
 # Turns out ARM 7 of GBA is a 3 level pipeline
-fetch_opcode : Machine, U32, BusTypes.HalfOrWord, BusTypes.ReqKind -> Try((Machine, CpuTypes.FetchedCode), _)
+fetch_opcode : Machine, U32, HalfOrWord, ReqKind -> Try((Machine, CpuTypes.FetchedCode), _)
 fetch_opcode = |m, addr, width, req_kind| {
 	if addr >= 0x4000 and addr < 0x100_0000 { # Unmapped reigon right after BIOS
 		alignment = if (width == W16) 2 else 4
@@ -1296,7 +1296,7 @@ collect_pcm_until = |m, at| {
 	{ ..m, bus: { ..m.bus, io_regs: { ..m.bus.io_regs, sound } }, last_pcm_at: at, pending_pcm }
 }
 
-collect_pcm_before_write : Machine, U32, BusTypes.Width -> Machine
+collect_pcm_before_write : Machine, U32, Width -> Machine
 collect_pcm_before_write = |m, addr, width| {
 	if (addr < 0x4000060 or addr > 0x400009F) return m
 	if (!SoundRegs.write_may_change_pcm(addr - 0x4000000, width)) return m

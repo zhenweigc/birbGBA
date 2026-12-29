@@ -20,7 +20,7 @@ FLASH :: {
 }.{
 	Size : [KiB64, KiB128]
 
-	init : FLASH.Size -> FLASH
+	init : Size -> FLASH
 	init = |size| {
 		{
 			bytes: List.repeat(0xFF, if (size == KiB64) 0x10000 else 0x20000),

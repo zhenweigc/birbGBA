@@ -1,10 +1,10 @@
-import BusTypes
+import BusTypes exposing [Direction, HalfOrWord, ReadPurpose, ReqKind, Width, WritePurpose]
 
 AccessKind : [
 	None,
 	Fetch,
-	CpuData(BusTypes.Direction, BusTypes.Width),
-	Dma(U8, BusTypes.Direction, BusTypes.HalfOrWord),
+	CpuData(Direction, Width),
+	Dma(U8, Direction, HalfOrWord),
 ]
 
 BusSignals :: {
@@ -45,7 +45,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val.to_u32()), access_kind: CpuData(Write, W8) }
 	}
 
-	record_read16 : BusSignals, BusTypes.ReadPurpose, U32, U16 -> BusSignals
+	record_read16 : BusSignals, ReadPurpose, U32, U16 -> BusSignals
 	record_read16 = |old, purpose, addr, val| {
 		kind = match purpose {
 			Fetch => return {
@@ -60,7 +60,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val.to_u32()), access_kind: kind }
 	}
 
-	record_write16 : BusSignals, BusTypes.WritePurpose, U32, U16 -> BusSignals
+	record_write16 : BusSignals, WritePurpose, U32, U16 -> BusSignals
 	record_write16 = |old, purpose, addr, val| {
 		{
 			..old,
@@ -72,7 +72,7 @@ BusSignals :: {
 		}
 	}
 
-	record_read32 : BusSignals, BusTypes.ReadPurpose, U32, U32 -> BusSignals
+	record_read32 : BusSignals, ReadPurpose, U32, U32 -> BusSignals
 	record_read32 = |old, purpose, addr, val| {
 		kind = match purpose {
 			Fetch => return {
@@ -87,7 +87,7 @@ BusSignals :: {
 		{ ..old, access: pair(addr, val), access_kind: kind }
 	}
 
-	record_write32 : BusSignals, BusTypes.WritePurpose, U32, U32 -> BusSignals
+	record_write32 : BusSignals, WritePurpose, U32, U32 -> BusSignals
 	record_write32 = |old, purpose, addr, val| {
 		{
 			..old,
@@ -99,7 +99,7 @@ BusSignals :: {
 		}
 	}
 
-	rom_source : BusSignals, Bool, BusTypes.ReqKind -> RomSource
+	rom_source : BusSignals, Bool, ReqKind -> RomSource
 	rom_source = |signal, current_is_cpu, req_kind| {
 		if (req_kind == NonSequential) return UseRequest
 		match signal.access_kind {
@@ -117,7 +117,7 @@ BusSignals :: {
 		if (addr.mod_by(0x20000) == 0) UseRequest else source
 	}
 
-	rom_write_latch_update : BusSignals, U32, BusTypes.WritePurpose, BusTypes.ReqKind -> LatchUpdate
+	rom_write_latch_update : BusSignals, U32, WritePurpose, ReqKind -> LatchUpdate
 	rom_write_latch_update = |signal, addr, purpose, req_kind| {
 		source = rom_source(signal, purpose == CpuData, req_kind)
 		match rom_source_at(source, addr) {

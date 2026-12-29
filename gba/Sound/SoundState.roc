@@ -1,5 +1,5 @@
 import ../Utils/Bits
-import SoundTypes
+import SoundTypes exposing [DirectMixInput, EnvelopeState, FifoRequests, PsgMixInput]
 import SoundSquare
 import SoundNoise
 import SoundWave
@@ -13,7 +13,7 @@ Sound1Reg : {
 Sound1State : {
 	enabled : Bool,
 	length_counter : U8,
-	envelope : SoundTypes.EnvelopeState,
+	envelope : EnvelopeState,
 	frequency_timer : U32,
 	duty_position : U8,
 	sweep_shadow : U16,
@@ -30,7 +30,7 @@ Sound2Reg : {
 Sound2State : {
 	enabled : Bool,
 	length_counter : U8,
-	envelope : SoundTypes.EnvelopeState,
+	envelope : EnvelopeState,
 	frequency_timer : U32,
 	duty_position : U8,
 }
@@ -57,7 +57,7 @@ Sound4Reg : {
 Sound4State : {
 	enabled : Bool,
 	length_counter : U8,
-	envelope : SoundTypes.EnvelopeState,
+	envelope : EnvelopeState,
 	frequency_timer : U32,
 	lfsr : U16,
 	output_high : Bool,
@@ -124,7 +124,7 @@ SoundState :: {
 	get_sound_bias : SoundState -> U16
 	get_sound_bias = |state| state.sound_bias
 
-	direct_mix_input : SoundState -> SoundTypes.DirectMixInput
+	direct_mix_input : SoundState -> DirectMixInput
 	direct_mix_input = |state| {
 		{
 			fifo_a_sample: state.fifo_a.sample,
@@ -134,7 +134,7 @@ SoundState :: {
 		}
 	}
 
-	psg_mix_input : SoundState -> SoundTypes.PsgMixInput
+	psg_mix_input : SoundState -> PsgMixInput
 	psg_mix_input = |state| {
 		{
 			sound1_level: sound1_sample_level(state.sound1, state.sound1state),
@@ -202,7 +202,7 @@ SoundState :: {
 	}
 
 	# The two bool is to tell if either fifo needs new vals to be inserted
-	on_timer_overflow : SoundState, U8 -> Try((SoundState, SoundTypes.FifoRequests), [OutOfBounds])
+	on_timer_overflow : SoundState, U8 -> Try((SoundState, FifoRequests), [OutOfBounds])
 	on_timer_overflow = |rgs, overflow_mask| {
 		if master_enabled(rgs) {
 			timer_a = Bits.get_seg_of_u16_certain(rgs.sound_cnth, 10, 1).to_u8_wrap()
@@ -726,7 +726,7 @@ length_tick = |length_limit_on, cur_ctr| {
 	{ length_counter, expired: length_counter == 0 }
 }
 
-envelope_init : () -> SoundTypes.EnvelopeState
+envelope_init : () -> EnvelopeState
 envelope_init = || {
 	{
 		current_volume: 0,
@@ -735,7 +735,7 @@ envelope_init = || {
 	}
 }
 
-envelope_tick : U16, SoundTypes.EnvelopeState -> SoundTypes.EnvelopeState
+envelope_tick : U16, EnvelopeState -> EnvelopeState
 envelope_tick = |envelope_reg, envelope| {
 	if (!envelope.envelope_running) return envelope
 
@@ -756,7 +756,7 @@ envelope_tick = |envelope_reg, envelope| {
 	{ ..envelope, current_volume, envelope_running: current_volume != limit, envelope_timer: envelope_period }
 }
 
-envelope_trigger : U16 -> SoundTypes.EnvelopeState
+envelope_trigger : U16 -> EnvelopeState
 envelope_trigger = |envelope_reg| {
 	envelope_period = Bits.get_seg_of_u16_certain(envelope_reg, 8, 3).to_u8_wrap()
 	envelope_increase = Bits.get_ith_bit_u16_certain(envelope_reg, 11)

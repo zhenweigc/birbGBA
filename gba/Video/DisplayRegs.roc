@@ -1,5 +1,5 @@
 import ../Utils/Bits
-import PpuTypes
+import PpuTypes exposing [BgRegs, ColorEffects, TextBgRegs, WindowState]
 
 DisplayRegs :: {
 	dispcnt : U16,
@@ -386,10 +386,10 @@ DisplayRegs :: {
 	get_mosaic : DisplayRegs -> U16
 	get_mosaic = |rgs| rgs.mosaic
 
-	get_color_effects : DisplayRegs -> PpuTypes.ColorEffects
+	get_color_effects : DisplayRegs -> ColorEffects
 	get_color_effects = |rgs| { bldcnt: rgs.bldcnt, bldalpha: rgs.bldalpha, bldy: rgs.bldy, green_swap: rgs.green_swap }
 
-	get_windows : DisplayRegs -> PpuTypes.WindowState
+	get_windows : DisplayRegs -> WindowState
 	get_windows = |rgs| {
 		{
 			win0h: rgs.win0h,
@@ -403,7 +403,7 @@ DisplayRegs :: {
 		}
 	}
 
-	get_text_bgs : DisplayRegs -> PpuTypes.BgRegs
+	get_text_bgs : DisplayRegs -> BgRegs
 	get_text_bgs = |rgs| {
 		{
 			bg0: { cnt: rgs.bg0cnt, hofs: rgs.bg0hofs, vofs: rgs.bg0vofs },
@@ -413,7 +413,7 @@ DisplayRegs :: {
 		}
 	}
 
-	get_bg0_text : DisplayRegs -> PpuTypes.TextBgRegs
+	get_bg0_text : DisplayRegs -> TextBgRegs
 	get_bg0_text = |rgs| { cnt: rgs.bg0cnt, hofs: rgs.bg0hofs, vofs: rgs.bg0vofs }
 
 	get_bg2_affine : DisplayRegs -> {

@@ -1,5 +1,5 @@
-import ../Memory/BusTypes
-import SoundTypes
+import ../Memory/BusTypes exposing [Width]
+import SoundTypes exposing [FifoRequests, PcmSpan, StereoSample]
 import SoundState
 import SoundMix
 import SoundClock
@@ -60,7 +60,7 @@ SoundRegs :: {
 		Ok({ state: Box.box(new_state) })
 	}
 
-	on_timer_overflow : SoundRegs, U8 -> Try((SoundRegs, SoundTypes.FifoRequests), [OutOfBounds])
+	on_timer_overflow : SoundRegs, U8 -> Try((SoundRegs, FifoRequests), [OutOfBounds])
 	on_timer_overflow = |rgs, overflow_mask| {
 		if (overflow_mask.bitwise_and(3) == 0) return Ok((rgs, { fifo_a: False, fifo_b: False }))
 
@@ -77,7 +77,7 @@ SoundRegs :: {
 	fifo_timer_mask : SoundRegs -> U8
 	fifo_timer_mask = |rgs| SoundState.fifo_timer_mask(Box.unbox(rgs.state))
 
-	collect_pcm_between : SoundRegs, U64, U64, List(SoundTypes.PcmSpan) -> (SoundRegs, List(SoundTypes.PcmSpan))
+	collect_pcm_between : SoundRegs, U64, U64, List(PcmSpan) -> (SoundRegs, List(PcmSpan))
 	collect_pcm_between = |rgs, from, now, pending| {
 		unboxed_state = Box.unbox(rgs.state)
 		bias = SoundState.get_sound_bias(unboxed_state)
@@ -117,7 +117,7 @@ SoundRegs :: {
 		({ state: Box.box($state) }, $sampled)
 	}
 
-	write_may_change_pcm : U32, BusTypes.Width -> Bool
+	write_may_change_pcm : U32, Width -> Bool
 	write_may_change_pcm = |offset, width| {
 		match offset { # 0x61 has no write in effect; 0x66/67/6A/6B/6E/6F are not used
 			0x60 | 0x62 | 0x63 | 0x64 | 0x65 | 0x68 | 0x69 | 0x6C | 0x6D | 0x70 | 0x72 | 0x73 | 0x74 | 0x75
@@ -139,10 +139,10 @@ SoundRegs :: {
 	}
 }
 
-direct_sample : SoundState -> SoundTypes.StereoSample
+direct_sample : SoundState -> StereoSample
 direct_sample = |state| SoundState.direct_mix_input(state) |> SoundMix.mix_direct
 
-psg_sample : SoundState -> SoundTypes.StereoSample
+psg_sample : SoundState -> StereoSample
 psg_sample = |state| SoundState.psg_mix_input(state) |> SoundMix.mix_psg
 
 read8 : SoundRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32), OutOfBounds])
@@ -170,7 +170,7 @@ read32 : SoundRegs, U32 -> Try(U32, [UnsupportedIORegOffset(U32), OutOfBounds])
 read32 = |rgs, addr| if (addr == 0x8C) Ok(0) else SoundState.read32(Box.unbox(rgs.state), addr)
 
 # No point of unbox if the write in section explicitly returns same rgs
-unchanged_write : U32, BusTypes.Width, Bool -> Bool
+unchanged_write : U32, Width, Bool -> Bool
 unchanged_write = |addr, width, master_off| {
 	match width {
 		W8 => match addr {
