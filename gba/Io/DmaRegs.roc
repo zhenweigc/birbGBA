@@ -30,6 +30,9 @@ DmaRegs :: {
 }.{
 	Reg : DMAReg
 
+	start_delay : Duration # activation takes 2 cycles according to NBA
+	start_delay = Duration.from_u64(2) # Just make it a macro then
+
 	init : () -> DmaRegs
 	init = || { dma0: dma_init(), dma1: dma_init(), dma2: dma_init(), dma3: dma_init(), open_bus_latch: 0 }
 
@@ -228,7 +231,7 @@ DmaRegs :: {
 		# and acutal IOing for DMA
 		process = |reg| {
 			if reg.phase == Pending and reg.ready_at == None {
-				{ ..reg, ready_at: At(given_now.advance(Duration.from_u64(2))) }
+				{ ..reg, ready_at: At(given_now.advance(start_delay)) }
 			} else {
 				reg
 			}

@@ -239,7 +239,7 @@ run_halted_until = |m, target, num_of_actions| {
 	# Should not batch if there is a LCD/serial/IRQ delivery event in the way
 	batch_barrier_at = lcd_or_serial_at.min(IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq))
 	if first <= m.now or first >= batch_barrier_at
-		or first > target or first > Instant.highest.retreat(Duration.from_u64(2)) {
+		or first > target or first > Instant.highest.retreat(DmaRegs.start_delay) {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
 	# Ordinary ticks schedule pending DMA at the FIRST tick.
@@ -780,7 +780,7 @@ next_cpu_block_event_at = |m| {
 	next_dma_time = match fallback_at {
 		None => DmaRegs.next_ready_at(m.bus.io_regs.dmas)
 		At(t) => {
-			if (t > Instant.highest.retreat(Duration.from_u64(2))) return nxt_cpu_event_time
+			if (t > Instant.highest.retreat(DmaRegs.start_delay)) return nxt_cpu_event_time
 			DmaRegs.next_ready_at(DmaRegs.schedule_pending(m.bus.io_regs.dmas, t))
 		}
 	}

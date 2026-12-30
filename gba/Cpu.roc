@@ -1,4 +1,5 @@
 import Utils/Bits
+import Io/DmaRegs
 import Memory/BusSignals
 import Memory/BusTypes
 import Memory/MemoryRegion
@@ -20,7 +21,7 @@ Cpu := {
 		exit : CpuTypes.BlockExit,
 		memory : Bus.MemoryView,
 		# First fast RAM write's completion time if DMA scheduling is needed
-		# schedule_pending will add 2 to mimic the DMA delay
+		# schedule_pending adds DmaRegs.start_delay to mimic the DMA delay
 		# Machine uses min(write_at, next_timer_at) when a timer event exists
 		dma_schedule_at : EventTime,
 	}
@@ -359,7 +360,7 @@ Cpu := {
 						)
 
 					first_dma_write = limits.schedule_dma and dma_scheduled_at == None
-					dma_delay = Duration.from_u64(2)
+					dma_delay = DmaRegs.start_delay
 					write_at = engine_at_dispatch.now.advance(cycles_needed)
 					if (first_dma_write and write_at > Instant.highest.retreat(dma_delay))
 						return Ok(
