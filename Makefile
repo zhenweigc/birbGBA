@@ -33,7 +33,7 @@ debug:
 watch:
 	$(ROC) check --watch $(FRONTEND)
 
-REV ?= HEAD^
+REV ?= HEAD
 
 .PHONY: prev
 prev:
