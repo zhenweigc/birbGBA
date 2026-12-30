@@ -1,5 +1,6 @@
 import Utils/Bits
 import Memory/BusTypes exposing [HalfOrWord, ReadContext, ReadPurpose, ReqKind, Width, WritePurpose]
+import Cycles exposing [Duration, EventTime, Instant, RunTarget]
 import Cpu/CpuTypes
 import Cpu/ARM7TDMI
 import Video/Ppu
@@ -17,6 +18,15 @@ import Bus
 import Cpu
 import IoRegs
 
+hblank_offset : Duration
+hblank_offset = Duration.from_u64(1007)
+
+scanline_period : Duration
+scanline_period = Duration.from_u64(1232)
+
+video_dma_request_offset : Duration
+video_dma_request_offset = Duration.from_u64(3)
+
 Machine :: {
 	bus : Bus,
 	cpu : Cpu,
@@ -26,11 +36,11 @@ Machine :: {
 	# DMA Channels with lower priority are paused until channels with higher priority have completed.
 	dma_owner : [None, Channel(U8)],
 	dma_used_gamepak : Bool,
-	now : U64,
-	next_lcd_at : U64,
+	now : Instant,
+	next_lcd_at : Instant,
 	next_lcd_event : [EnterHBlank, NextScanline, VideoDMARequest],
 	video_dma_running : Bool,
-	last_pcm_at : U64,
+	last_pcm_at : Instant,
 	pending_pcm : List(SoundTypes.PcmSpan),
 }.{
 	init : List(U8), List(U8), Save -> Try(Machine, _)
@@ -42,11 +52,11 @@ Machine :: {
 			power_state: Running,
 			dma_owner: None,
 			dma_used_gamepak: False,
-			now: 0,
-			next_lcd_at: 1007,
+			now: Instant.zero,
+			next_lcd_at: Instant.zero.advance(hblank_offset),
 			next_lcd_event: EnterHBlank,
 			video_dma_running: False,
-			last_pcm_at: 0,
+			last_pcm_at: Instant.zero,
 			pending_pcm: [],
 		})
 	}
@@ -58,7 +68,7 @@ Machine :: {
 	get_video_snapshot : Machine -> { dispcnt : U16, vram : List(U8) }
 	get_video_snapshot = |m| { dispcnt: DisplayRegs.get_dispcnt(m.bus.io_regs.display), vram: m.bus.vram }
 
-	get_time : Machine -> U64 # slop method
+	get_time : Machine -> Instant # slop method
 	get_time = |m| m.now
 
 	get_cpu : Machine -> Cpu
@@ -111,7 +121,7 @@ Machine :: {
 	}
 
 	run_until : Machine,
-	U64,
+	Instant,
 	U32 -> Try(
 		{
 			machine : Machine,
@@ -193,7 +203,7 @@ Machine :: {
 		}
 	}
 
-	advance_to : Machine, U64 -> Try(Machine, _)
+	advance_to : Machine, Instant -> Try(Machine, _)
 	advance_to = |m, target| advance_to_with(m, target, |advanced| Ok(advanced))
 
 	take_pending_pcm : Machine -> (Machine, List(SoundTypes.PcmSpan))
@@ -205,7 +215,7 @@ Machine :: {
 }
 
 run_halted_until : Machine,
-U64,
+Instant,
 U32 -> Try(
 	{
 		machine : Machine,
@@ -228,17 +238,18 @@ run_halted_until = |m, target, num_of_actions| {
 	}
 	# Should not batch if there is a LCD/serial/IRQ delivery event in the way
 	batch_barrier_at = lcd_or_serial_at.min(IrqRegs.next_irq_delivery_at(m.bus.io_regs.irq))
-	if first <= m.now or first >= batch_barrier_at or first > target or first > U64.highest - 2 {
+	if first <= m.now or first >= batch_barrier_at
+		or first > target or first > Instant.highest.retreat(Duration.from_u64(2)) {
 		return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
 	# Ordinary ticks schedule pending DMA at the FIRST tick.
 	# Query that deadline here; advance_to performs the actual update.
 	scheduled = DmaRegs.schedule_pending(m.bus.io_regs.dmas, first)
-	limit_before_dma = target.min(batch_barrier_at - 1)
+	limit_before_dma = target.min(batch_barrier_at.prev())
 	limit = match DmaRegs.next_ready_at(scheduled) {
 		None => limit_before_dma
 		# DMA is a thing but later than timer events
-		At(dma_at) if dma_at > first => limit_before_dma.min(dma_at - 1)
+		At(dma_at) if dma_at > first => limit_before_dma.min(dma_at.prev())
 		_ => return run_halted_until(run_one_action(m)?, target, num_of_actions - 1)
 	}
 	match TimerRegs.halt_batch_span(m.bus.io_regs.timers, limit, num_of_actions) {
@@ -279,12 +290,12 @@ commit_cpu_state = |m, rs| {
 	)
 }
 
-run_cpu_chunk : Machine, [None, At(U64)], U32 -> Try({ machine : Machine, actions_completed : U32 }, _)
+run_cpu_chunk : Machine, RunTarget, U32 -> Try({ machine : Machine, actions_completed : U32 }, _)
 run_cpu_chunk = |m, target_time, action_budget| {
 	closest_next = next_cpu_block_event_at(m)
 	# Boxing make comp a torture
 	if (
-		m.power_state != Running or !no_dma(m) or closest_next <= m.now or closest_next.minus_wrap(m.now) == 1
+		m.power_state != Running or !no_dma(m) or closest_next <= m.now or closest_next.since(m.now) == Duration.one
 			or match m.cpu.suspended {
 				None => False
 				Resume(_) => True
@@ -401,7 +412,7 @@ walk_memory_execution_state = |before_dma, state| {
 				request.addr,
 				cycles,
 			)
-			after_wait = Machine.advance_to(m, m.now + plan.cycles)?
+			after_wait = Machine.advance_to(m, m.now.advance(plan.cycles))?
 			# sound_cntx(main one, not PSGs') reflects live channel status
 			# So....Length expiry or sweep overflow can stop a channel between writes, changing cntx
 			# Hence, call collect to make sure cntx is up to date
@@ -461,7 +472,7 @@ walk_memory_execution_state = |before_dma, state| {
 				cycles,
 			)
 
-			io_delay_applied_machine = Machine.advance_to(m, m.now + plan.cycles)?
+			io_delay_applied_machine = Machine.advance_to(m, m.now.advance(plan.cycles))?
 			pcm_collected_machine = collect_pcm_before_write(io_delay_applied_machine, request.addr, request.width)
 
 			before_waitcnt = SystemRegs.get_waitcnt(pcm_collected_machine.bus.io_regs.system)
@@ -536,20 +547,21 @@ walk_memory_execution_state = |before_dma, state| {
 # So, DMA owning the bus and CPU computation can go on at the same time
 # end_at fixed as time spent in DMA also counts toward those cycles
 # Cannot believe I missed this
-advance_cpu_internal_until : Machine, U64 -> Try(Machine, _)
+advance_cpu_internal_until : Machine, Instant -> Try(Machine, _)
 advance_cpu_internal_until = |m, end_at| {
 	if (m.now >= end_at or m.power_state == Stopped) return Ok(m)
 	if (!no_dma(m)) return advance_cpu_internal_until(deal_with_dma(m)?, end_at)
 	next_at = next_cpu_event_at(m)
-	if (end_at <= next_at) return advance_dma_cart_idle(m, end_at - m.now)
-	advance_cpu_internal_until(advance_dma_cart_idle(m, next_at - m.now)?, end_at)
+	if (end_at <= next_at) return advance_dma_cart_idle(m, end_at.since(m.now))
+	advance_cpu_internal_until(advance_dma_cart_idle(m, next_at.since(m.now))?, end_at)
 }
 
 complete_execution : Machine, ARM7TDMI.Execution_outcome -> Try(Machine, _)
 complete_execution = |m, outcome| {
+	remaining = outcome.remaining_cycles.to_u64() |> Duration.from_u64
 	cycle_consumed_machine =
-		if (outcome.remaining_cycles == 0) m else advance_cpu_internal_until(m, m.now + outcome.remaining_cycles)?
-	completed = if outcome.remaining_cycles > 0 {
+		if (remaining == Duration.zero) m else advance_cpu_internal_until(m, m.now.advance(remaining))?
+	completed = if remaining > Duration.zero {
 		mark_fetch_nonsequential({
 			..cycle_consumed_machine,
 			cpu: {
@@ -593,7 +605,7 @@ complete_execution = |m, outcome| {
 	})
 }
 
-process_event_at : Machine, U64, [None, At(U64)] -> Try((Machine, U8), _)
+process_event_at : Machine, Instant, EventTime -> Try((Machine, U8), _)
 process_event_at = |before, at, timer_at| {
 	if (at < before.now) return Err(WrongEventTime)
 
@@ -645,7 +657,7 @@ process_event_at = |before, at, timer_at| {
 }
 
 # overflow val is returned for better debugging purpose
-process_timer_at : Machine, U64 -> Try((Machine, U8), _)
+process_timer_at : Machine, Instant -> Try((Machine, U8), _)
 process_timer_at = |m, at| {
 	match m.power_state {
 		Stopped => Ok((m, 0))
@@ -670,7 +682,7 @@ process_timer_at = |m, at| {
 	}
 }
 
-process_lcd_event : Machine, U64 -> Try(Machine, _)
+process_lcd_event : Machine, Instant -> Try(Machine, _)
 process_lcd_event = |m, at| {
 	if m.power_state == Stopped {
 		Ok(m)
@@ -708,7 +720,7 @@ process_lcd_event = |m, at| {
 				irq_rgs = IrqRegs.hardware_request_interrupts(m.bus.io_regs.irq, irq_mask)
 				io_rgs = { ..m.bus.io_regs, display: dp_rgs, irq: irq_rgs, dmas: new_dmas }
 				new_bus = { ..m.bus, io_regs: io_rgs }
-				Ok({ ..m, ppu: new_ppu, bus: new_bus, next_lcd_event: NextScanline, next_lcd_at: at + 225 })
+				Ok({ ..m, ppu: new_ppu, bus: new_bus, next_lcd_event: NextScanline, next_lcd_at: at.advance(scanline_period - hblank_offset) })
 			}
 			NextScanline => {
 				(dp_rgs, irq_mask) = DisplayRegs.advance_scanline(m.bus.io_regs.display)
@@ -729,7 +741,7 @@ process_lcd_event = |m, at| {
 					..m,
 					bus: new_bus,
 					next_lcd_event: if (video_dma_next) VideoDMARequest else EnterHBlank,
-					next_lcd_at: if (video_dma_next) at + 3 else at + 1007,
+					next_lcd_at: at.advance(if (video_dma_next) video_dma_request_offset else hblank_offset),
 					video_dma_running: new_vid_dma_running,
 				})
 			}
@@ -738,13 +750,13 @@ process_lcd_event = |m, at| {
 				io_rgs = { ..m.bus.io_regs, dmas: new_dmas }
 				new_bus = { ..m.bus, io_regs: io_rgs }
 				# Hblank is next
-				Ok({ ..m, bus: new_bus, next_lcd_event: EnterHBlank, next_lcd_at: at + 1004 })
+				Ok({ ..m, bus: new_bus, next_lcd_event: EnterHBlank, next_lcd_at: at.advance(hblank_offset - video_dma_request_offset) })
 			}
 		}
 	}
 }
 
-next_cpu_event_at : Machine -> U64
+next_cpu_event_at : Machine -> Instant
 next_cpu_event_at = |m| {
 	next_serial_time = SerialRegs.get_completion_at(m.bus.io_regs.serials)
 	next_timer_time = TimerRegs.next_event_at(m.bus.io_regs.timers)
@@ -760,7 +772,7 @@ next_cpu_event_at = |m| {
 	}
 }
 
-next_cpu_block_event_at : Machine -> U64
+next_cpu_block_event_at : Machine -> Instant
 next_cpu_block_event_at = |m| {
 	nxt_cpu_event_time = next_cpu_event_at(m)
 	if (nxt_cpu_event_time <= m.now) return nxt_cpu_event_time
@@ -768,7 +780,7 @@ next_cpu_block_event_at = |m| {
 	next_dma_time = match fallback_at {
 		None => DmaRegs.next_ready_at(m.bus.io_regs.dmas)
 		At(t) => {
-			if (t > U64.highest - 2) return nxt_cpu_event_time
+			if (t > Instant.highest.retreat(Duration.from_u64(2))) return nxt_cpu_event_time
 			DmaRegs.next_ready_at(DmaRegs.schedule_pending(m.bus.io_regs.dmas, t))
 		}
 	}
@@ -784,7 +796,7 @@ next_cpu_block_event_at = |m| {
 	}
 }
 
-earlier_event : [None, At(U64)], [None, At(U64)] -> [None, At(U64)]
+earlier_event : EventTime, EventTime -> EventTime
 earlier_event = |t1, t2| {
 	match (t1, t2) {
 		(None, None) => None
@@ -834,7 +846,7 @@ timed_read = |m, width, addr, req_kind, purpose| {
 	}
 	advance_to_with(
 		m,
-		m.now + plan.cycles,
+		m.now.advance(plan.cycles),
 		|after_wait| {
 			advanced = if addr == 0x4000084 { # Again, sound_cntx should be up to date
 				collect_pcm_until(after_wait, after_wait.now)
@@ -882,11 +894,11 @@ timed_read = |m, width, addr, req_kind, purpose| {
 # During these DMA cycles:
 # 1. Dma is working without touching GAMEPAK
 # 2. Prefetcher of PAK can fill its FIFO during those same cycles
-advance_dma_cart_idle : Machine, U64 -> Try(Machine, _)
+advance_dma_cart_idle : Machine, Duration -> Try(Machine, _)
 advance_dma_cart_idle = |m, cycles| {
 	advanced_pref =
 		Cpu.advance_prefetch_fields(m.cpu.hot.gamepak_prefetch, SystemRegs.get_waitcnt(m.bus.io_regs.system), cycles)
-	advanced = Machine.advance_to(m, m.now + cycles)?
+	advanced = Machine.advance_to(m, m.now.advance(cycles))?
 	hot = { ..advanced.cpu.hot, gamepak_prefetch: advanced_pref }
 	Ok({ ..advanced, cpu: { ..advanced.cpu, hot } })
 }
@@ -901,7 +913,7 @@ timed_write : Machine, HalfOrWord, U32, U32, ReqKind, WritePurpose -> Try(Machin
 timed_write = |m, width, addr, val, req_kind, purpose| {
 	bus_width = BusTypes.to_bus_width(width)
 	cycles_needed = Bus.base_access_cycles(m.bus, bus_width, addr, req_kind)
-	advanced = Machine.advance_to(m, m.now + cycles_needed)?
+	advanced = Machine.advance_to(m, m.now.advance(cycles_needed))?
 	new_bus = match width {
 		W16 => Bus.write16(advanced.bus, addr, 0, val.to_u16_wrap(), purpose, req_kind)?
 		W32 => Bus.write32(advanced.bus, addr, 0, val, purpose, req_kind)?
@@ -927,7 +939,7 @@ finish_dma_write = |m, width, addr, val, req_kind, selection| {
 	}
 	advance_to_with(
 		m,
-		m.now + plan.cycles,
+		m.now.advance(plan.cycles),
 		|advanced| {
 			before_waitcnt = SystemRegs.get_waitcnt(advanced.bus.io_regs.system)
 			pcm_collected_machine = collect_pcm_before_write(advanced, aligned_addr, bus_width)
@@ -984,7 +996,7 @@ dma_transfer_selected = |m, selection, reg, width, req_read_kind, req_write_kind
 	(after_read_m, val) = if reg.source_addr < 0x2000000 {
 		# Trying to read BIOS/Unused zone? Kind UB
 		# Luckily NBA tells us how to handle it.
-		advanced = advance_dma_cart_idle(m, 1)?
+		advanced = advance_dma_cart_idle(m, Duration.one)?
 		latch_val = if width == W32 {
 			reg.data_latch
 		} else {
@@ -1072,7 +1084,7 @@ no_dma = |m| (m.power_state == Stopped or
 deal_with_dma : Machine -> Try(Machine, _)
 deal_with_dma = |m| {
 	release_dma : Machine -> Try(Machine, _)
-	release_dma = |m_in| Ok(mark_fetch_nonsequential({ ..advance_dma_cart_idle(m_in, 1)?, dma_owner: None }))
+	release_dma = |m_in| Ok(mark_fetch_nonsequential({ ..advance_dma_cart_idle(m_in, Duration.one)?, dma_owner: None }))
 	match DmaRegs.get_reg_ready_to_io(m.bus.io_regs.dmas, m.now) {
 		None => {
 			match m.dma_owner {
@@ -1090,7 +1102,7 @@ deal_with_dma = |m| {
 			# prior == None -> No DMA occupyin the bus; Whether channel diffs can be figured by dma_run_selected_unit()
 			if (prior != None and reg.remaining > 4) return dma_run_selected_unit(m, prior, selection, reg, width)
 			# Sad slow path blow
-			advanced = if (prior == None) advance_dma_cart_idle(m, 1)? else m
+			advanced = if (prior == None) advance_dma_cart_idle(m, Duration.one)? else m
 			match DmaRegs.get_reg_ready_to_io(advanced.bus.io_regs.dmas, advanced.now) {
 				Transfer(next_selection, next_reg, next_width) =>
 					dma_run_selected_unit(advanced, prior, next_selection, next_reg, next_width)
@@ -1111,7 +1123,7 @@ fetch_opcode = |m, addr, width, req_kind| {
 	if addr >= 0x4000 and addr < 0x100_0000 { # Unmapped reigon right after BIOS
 		alignment = if (width == W16) 2 else 4
 		if (addr.mod_by(alignment) != 0) return Err(MisalignedAddress(addr)) else {}
-		advanced = Machine.advance_to(m, m.now + 1)?
+		advanced = Machine.advance_to(m, m.now.next())?
 		Ok((advanced, Unmapped(addr)))
 	} else {
 		(resultant_machine, returned_code) = timed_read(m, width, addr, req_kind, Fetch)?
@@ -1202,7 +1214,7 @@ mark_fetch_nonsequential = |m| {
 	}
 }
 
-advance_to_with : Machine, U64, (Machine -> Try(out, _)) -> Try(out, _)
+advance_to_with : Machine, Instant, (Machine -> Try(out, _)) -> Try(out, _)
 advance_to_with = |m, target, finish_func| {
 	# The finish_func is also a compiler targeted optimization, if you pass in the finish function
 	# into it, and then just post-process the intermediate result,
@@ -1210,7 +1222,7 @@ advance_to_with = |m, target, finish_func| {
 
 	# Well, under the newest nightly 11-11, returning to the good old one func recursion is better now
 	# Man WIP langs...
-	process_event_or_batch : Machine, U64, U64, U64, [None, At(U64)] -> Try([Continue(Machine), ReachedTarget(Machine)], _)
+	process_event_or_batch : Machine, Instant, Instant, Instant, EventTime -> Try([Continue(Machine), ReachedTarget(Machine)], _)
 	process_event_or_batch = |
 		given_m,
 		given_target,
@@ -1219,7 +1231,7 @@ advance_to_with = |m, target, finish_func| {
 		given_timer_at,
 	| {
 		if given_at > given_m.now and given_at < lcd_or_serial_or_nxt_timer_irq_at {
-			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at - 1)
+			limit = given_target.min(lcd_or_serial_or_nxt_timer_irq_at.prev())
 			# tick == limit is still within target & before any timer IRQ/LCD/Serial
 			mask = batchable_timer_overflow_mask(given_m.bus.io_regs)
 			if given_at <= limit {
@@ -1288,7 +1300,7 @@ note_prefetch_turned_off = |cur_f, before, after| {
 	}
 }
 
-collect_pcm_until : Machine, U64 -> Machine
+collect_pcm_until : Machine, Instant -> Machine
 collect_pcm_until = |m, at| {
 	sound_rgs = m.bus.io_regs.sound
 	(sound, pending_pcm) =

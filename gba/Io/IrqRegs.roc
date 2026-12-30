@@ -1,13 +1,17 @@
 import ../Utils/Bits
+import ../Cycles exposing [Duration, Instant]
+
+no_event : Instant
+no_event = Instant.highest
 
 IrqRegs :: {
 	interrupt_enables : U16,
 	pending_interrupts : U16,
 	ime : U16,
 	cpu_ime : Bool,
-	ime_delay : { next_clock : U64, flip : U8 },
+	ime_delay : { next_clock : Instant, flip : U8 },
 	cpu_pending : U16,
-	timer_irq : { next_clock : U64, publish_if : U16, synchronize : U16, deliver : U16 },
+	timer_irq : { next_clock : Instant, publish_if : U16, synchronize : U16, deliver : U16 },
 }.{
 	init : () -> IrqRegs
 	init = || {
@@ -15,18 +19,18 @@ IrqRegs :: {
 		pending_interrupts: 0,
 		ime: 0,
 		cpu_ime: False,
-		ime_delay: { next_clock: U64.highest, flip: 0 }, # Only lower 3 LSBs of flip matter
+		ime_delay: { next_clock: no_event, flip: 0 }, # Only lower 3 LSBs of flip matter
 		cpu_pending: 0,
-		timer_irq: { next_clock: U64.highest, publish_if: 0, synchronize: 0, deliver: 0 },
+		timer_irq: { next_clock: no_event, publish_if: 0, synchronize: 0, deliver: 0 },
 	}
 
 	get_interrupt_enables : IrqRegs -> U16
 	get_interrupt_enables = |rgs| rgs.interrupt_enables
 
-	next_irq_delivery_at : IrqRegs -> U64
+	next_irq_delivery_at : IrqRegs -> Instant
 	next_irq_delivery_at = |rgs| rgs.timer_irq.next_clock.min(rgs.ime_delay.next_clock)
 
-	next_cpu_irq_edge_at : IrqRegs -> U64
+	next_cpu_irq_edge_at : IrqRegs -> Instant
 	next_cpu_irq_edge_at = |rgs| next_timer_cpu_irq_edge_at(rgs).min(rgs.ime_delay.next_clock)
 
 	read8 : IrqRegs, U32 -> Try(U8, [UnsupportedIORegOffset(U32)])
@@ -139,13 +143,13 @@ IrqRegs :: {
 	irq_line_asserted = |rgs| rgs.interrupt_enables.bitwise_and(rgs.cpu_pending) != 0
 		and rgs.cpu_ime
 
-	schedule_ime : IrqRegs, U64 -> IrqRegs
+	schedule_ime : IrqRegs, Instant -> IrqRegs
 	schedule_ime = |rgs, now| {
 		ime_delay = rgs.ime_delay
 		next_clock = if ime_delay.flip == 0 {
-			U64.highest # No IME flip pending
-		} else if ime_delay.next_clock == U64.highest {
-			now + 1
+			no_event # No IME flip pending
+		} else if ime_delay.next_clock == no_event {
+			now.next()
 		} else {
 			ime_delay.next_clock
 		}
@@ -153,13 +157,17 @@ IrqRegs :: {
 		{ ..rgs, ime_delay: { ..ime_delay, next_clock } }
 	}
 
-	request_timer_irq : IrqRegs, U16, U64 -> IrqRegs
+	request_timer_irq : IrqRegs, U16, Instant -> IrqRegs
 	request_timer_irq = |rgs, mask, now| {
 		fresh = mask.bitwise_and(rgs.pending_interrupts.bitwise_not())
 		if (fresh == 0) return rgs
 		{
 			..rgs, # Make sure CPU will not see the newest IF bits change til next cycle
-			timer_irq: { ..rgs.timer_irq, next_clock: now + 1, publish_if: rgs.timer_irq.publish_if.bitwise_or(fresh) },
+			timer_irq: {
+				..rgs.timer_irq,
+				next_clock: now.next(),
+				publish_if: rgs.timer_irq.publish_if.bitwise_or(fresh),
+			},
 		}
 	}
 
@@ -168,7 +176,7 @@ IrqRegs :: {
 		rgs.pending_interrupts.bitwise_and(rgs.cpu_pending).shr_wrap(3).to_u8_wrap().bitwise_and(0b1111)
 	}
 
-	advance_irq_delivery : IrqRegs, U64 -> IrqRegs
+	advance_irq_delivery : IrqRegs, Instant -> IrqRegs
 	advance_irq_delivery = |rgs, now| {
 		after_timer = if (rgs.timer_irq.next_clock == now) advance_timer_irq(rgs, now) else rgs
 		if (after_timer.ime_delay.next_clock == now) advance_ime(after_timer, now) else after_timer
@@ -176,25 +184,26 @@ IrqRegs :: {
 
 }
 
-next_timer_cpu_irq_edge_at : IrqRegs -> U64
+next_timer_cpu_irq_edge_at : IrqRegs -> Instant
 next_timer_cpu_irq_edge_at = |rgs| {
-	if (rgs.timer_irq.next_clock == U64.highest or !rgs.cpu_ime or IrqRegs.irq_line_asserted(rgs)) return U64.highest
+	if (rgs.timer_irq.next_clock == no_event or !rgs.cpu_ime or IrqRegs.irq_line_asserted(rgs)) return no_event
 	if (rgs.timer_irq.deliver.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock
-	if (rgs.timer_irq.synchronize.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock + 1
-	if (rgs.timer_irq.publish_if.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock + 2
-	U64.highest # no in-flight timer IRQ matches an enabled IE bit
+	if (rgs.timer_irq.synchronize.bitwise_and(rgs.interrupt_enables) != 0) return rgs.timer_irq.next_clock.next()
+	if (rgs.timer_irq.publish_if.bitwise_and(rgs.interrupt_enables) != 0)
+		return rgs.timer_irq.next_clock.advance(Duration.from_u64(2))
+	no_event # no in-flight timer IRQ matches an enabled IE bit
 }
 
-advance_ime : IrqRegs, U64 -> IrqRegs
+advance_ime : IrqRegs, Instant -> IrqRegs
 advance_ime = |rgs, now| {
 	old = rgs.ime_delay.flip # Flip shr out LSB 1 -> Flip the bool
 	cpu_ime = if (old.bitwise_and(1) != 0) !rgs.cpu_ime else rgs.cpu_ime
 	remaining_beat = old.shr_wrap(1)
-	next_clock = if (remaining_beat == 0) U64.highest else now + 1
+	next_clock = if (remaining_beat == 0) no_event else now.next()
 	{ ..rgs, cpu_ime, ime_delay: { next_clock, flip: remaining_beat } }
 }
 
-advance_timer_irq : IrqRegs, U64 -> IrqRegs
+advance_timer_irq : IrqRegs, Instant -> IrqRegs
 advance_timer_irq = |rgs, now| {
 	old = rgs.timer_irq
 	{
@@ -205,7 +214,7 @@ advance_timer_irq = |rgs, now| {
 			publish_if: 0,
 			synchronize: old.publish_if,
 			deliver: old.synchronize,
-			next_clock: if (old.publish_if == 0 and old.synchronize == 0) U64.highest else now + 1,
+			next_clock: if (old.publish_if == 0 and old.synchronize == 0) no_event else now.next(),
 		},
 	}
 }

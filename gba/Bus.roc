@@ -1,4 +1,5 @@
 import Utils/Bits
+import Cycles exposing [Duration]
 import Video/DisplayRegs
 import Saves/Save
 import Memory/BusTypes exposing [ReadContext, ReadPurpose, ReqKind, Width, WritePurpose]
@@ -791,7 +792,7 @@ Bus := {
 	# Stolen from mGBA and NoCashGBA author's tech manual
 	# https://mgba-emu.github.io/gbatek/gba.html#gbamemorymap
 	# https://mgba-emu.github.io/gbatek/gba.html#gbasystemcontrol
-	access_cycles : U16, Width, U32, ReqKind -> U64
+	access_cycles : U16, Width, U32, ReqKind -> Duration
 	access_cycles = |wait_cnt, width, addr, kind| {
 		region = MemoryRegion.memory_map_decode(addr).region
 		match region {
@@ -834,9 +835,10 @@ Bus := {
 			}
 			Unused => 1
 		}
+			|> Duration.from_u64
 	}
 
-	base_access_cycles : Bus, Width, U32, ReqKind -> U64
+	base_access_cycles : Bus, Width, U32, ReqKind -> Duration
 	base_access_cycles = |bus, width, addr, kind| {
 		wait_cnt = bus.io_regs.system.get_waitcnt()
 		access_cycles(wait_cnt, width, addr, kind)

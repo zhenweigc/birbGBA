@@ -1,8 +1,9 @@
 import ../Utils/Bits
+import ../Cycles exposing [Duration, EventTime, Instant]
 
-# `at` is an absolute system-cycle timestamp,
+# `at` is an absolute system-cycle timestamp, <- hey now we have better typing to tell me that
 # using the same time base as Machine.now.
-PendingWrite : [None, Pending({ value : U16, at : U64 })]
+PendingWrite : [None, Pending({ value : U16, at : Instant })]
 
 TimerSelection : [Timer0, Timer1, Timer2, Timer3]
 
@@ -13,8 +14,8 @@ TimerReg : {
 	# Shamelessly stolen from NanoBoy
 	pending_reload : PendingWrite,
 	pending_control : PendingWrite,
-	startup_reload_at : [None, At(U64)],
-	next_tick_at : [None, At(U64)], # Next ordinary clock tick; cascade mode has no independent tick appointment.
+	startup_reload_at : EventTime,
+	next_tick_at : EventTime, # Next ordinary clock tick; cascade mode has no independent tick appointment.
 }
 
 # As usual, bit 0-3 for Timer 0-3; requests_irq should be a subset of candidates with IRQ enabled
@@ -25,7 +26,7 @@ TimerRegs :: {
 	timer1 : TimerReg,
 	timer2 : TimerReg,
 	timer3 : TimerReg,
-	synced_at : U64, # Self-explanatory var, latest system-cycle timestamp fully processed by the timers.
+	synced_at : Instant, # Self-explanatory var, latest system-cycle timestamp fully processed by the timers.
 }.{
 	init : () -> TimerRegs
 	init = || {
@@ -34,7 +35,7 @@ TimerRegs :: {
 			timer1: timer_init(),
 			timer2: timer_init(),
 			timer3: timer_init(),
-			synced_at: 0,
+			synced_at: Instant.zero,
 		}
 	}
 
@@ -118,14 +119,14 @@ TimerRegs :: {
 	write16 : TimerRegs, U32, U16 -> Try(TimerRegs, [UnsupportedIORegOffset(U32)])
 	write16 = |rgs, addr, val| {
 		match addr {
-			0x100 => Ok({ ..rgs, timer0: { ..rgs.timer0, pending_reload: Pending({ value: val, at: rgs.synced_at + 1 }) } })
-			0x102 => Ok({ ..rgs, timer0: { ..rgs.timer0, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at + 1 }) } })
-			0x104 => Ok({ ..rgs, timer1: { ..rgs.timer1, pending_reload: Pending({ value: val, at: rgs.synced_at + 1 }) } })
-			0x106 => Ok({ ..rgs, timer1: { ..rgs.timer1, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at + 1 }) } })
-			0x108 => Ok({ ..rgs, timer2: { ..rgs.timer2, pending_reload: Pending({ value: val, at: rgs.synced_at + 1 }) } })
-			0x10A => Ok({ ..rgs, timer2: { ..rgs.timer2, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at + 1 }) } })
-			0x10C => Ok({ ..rgs, timer3: { ..rgs.timer3, pending_reload: Pending({ value: val, at: rgs.synced_at + 1 }) } })
-			0x10E => Ok({ ..rgs, timer3: { ..rgs.timer3, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at + 1 }) } })
+			0x100 => Ok({ ..rgs, timer0: { ..rgs.timer0, pending_reload: Pending({ value: val, at: rgs.synced_at.next() }) } })
+			0x102 => Ok({ ..rgs, timer0: { ..rgs.timer0, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at.next() }) } })
+			0x104 => Ok({ ..rgs, timer1: { ..rgs.timer1, pending_reload: Pending({ value: val, at: rgs.synced_at.next() }) } })
+			0x106 => Ok({ ..rgs, timer1: { ..rgs.timer1, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at.next() }) } })
+			0x108 => Ok({ ..rgs, timer2: { ..rgs.timer2, pending_reload: Pending({ value: val, at: rgs.synced_at.next() }) } })
+			0x10A => Ok({ ..rgs, timer2: { ..rgs.timer2, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at.next() }) } })
+			0x10C => Ok({ ..rgs, timer3: { ..rgs.timer3, pending_reload: Pending({ value: val, at: rgs.synced_at.next() }) } })
+			0x10E => Ok({ ..rgs, timer3: { ..rgs.timer3, pending_control: Pending({ value: val.bitwise_and(0b1100_0111), at: rgs.synced_at.next() }) } })
 			offset if offset >= 0x110 and offset <= 0x11E => Ok(rgs)
 			_ => Err(UnsupportedIORegOffset(addr))
 		}
@@ -145,7 +146,7 @@ TimerRegs :: {
 		}
 	}
 
-	next_event_at : TimerRegs -> [None, At(U64)]
+	next_event_at : TimerRegs -> EventTime
 	next_event_at = |rgs| {
 		earlier_event(
 			earlier_event(
@@ -159,10 +160,10 @@ TimerRegs :: {
 		)
 	}
 
-	sync_idle_to : TimerRegs, U64 -> Try(TimerRegs, [WrongEventTime])
+	sync_idle_to : TimerRegs, Instant -> Try(TimerRegs, [WrongEventTime])
 	sync_idle_to = |rgs, target| sync_idle_to_known_next(rgs, target, next_event_at(rgs))
 
-	sync_idle_to_known_next : TimerRegs, U64, [None, At(U64)] -> Try(TimerRegs, [WrongEventTime])
+	sync_idle_to_known_next : TimerRegs, Instant, EventTime -> Try(TimerRegs, [WrongEventTime])
 	sync_idle_to_known_next = |rgs, target, nxt_action_time| {
 		if target < rgs.synced_at {
 			Err(WrongEventTime)
@@ -177,7 +178,7 @@ TimerRegs :: {
 	# Process all potential update/tick at the given timestamp
 	# ticks -> reload writes -> control writes
 	process_at : TimerRegs,
-	U64 -> Try(
+	Instant -> Try(
 		(TimerRegs, { overflow_mask : U8, irq_mask : U16 }),
 		[
 			WrongEventTime,
@@ -210,7 +211,7 @@ TimerRegs :: {
 		}
 	}
 
-	halt_batch_span : TimerRegs, U64, U32 -> [NoBatch, Batch({ last_at : U64, actions : U32 })]
+	halt_batch_span : TimerRegs, Instant, U32 -> [NoBatch, Batch({ last_at : Instant, actions : U32 })]
 	halt_batch_span = |rgs, limit, budget| {
 		has_no_scheduled_event : TimerReg -> Bool
 		has_no_scheduled_event = |reg| {
@@ -231,16 +232,16 @@ TimerRegs :: {
 						match timer0.next_tick_at {
 							At(t) if t > rgs.synced_at => {
 								# Leave room to schedule the tick following the batch.
-								safe_limit = limit.min(U64.highest.minus_wrap(p))
+								safe_limit = limit.min(Instant.highest.retreat(p))
 								if (t > safe_limit) return NoBatch
 								# Exclude the overflow tick; it must take the normal event path.
-								batch_tick_count = (1 + (safe_limit.minus_wrap(t)) // p)
+								batch_tick_count = (1 + safe_limit.since(t).div_trunc_by(p))
 									.min(65535 - timer0.counter.to_u64())
 									.min(budget.to_u64())
 								if (batch_tick_count < 2) return NoBatch
 								# Each batched ordinary tick replaces one original Halt action.
 								return Batch({
-									last_at: t + (batch_tick_count.minus_wrap(1)).times_wrap(p),
+									last_at: t.advance(p.times(batch_tick_count - 1)),
 									actions: batch_tick_count.to_u32_wrap(),
 								})
 							}
@@ -258,11 +259,12 @@ TimerRegs :: {
 	# Given mask selects timers that reload 0xFFFF every CPU cycle
 	# repeated overflows have no further effect on turned off IRQ/between one delivered IRQ and the nxt reset
 	# Stop before any unmasked overflow(cacading timers, etc), pending write, or startup event
-	try_batch_ticks_to_known_next : TimerRegs, U64, U64, U8 -> [NoBatch, Batched({ timers : TimerRegs, last_at : U64 })]
+	try_batch_ticks_to_known_next : TimerRegs, Instant, Instant, U8 -> [NoBatch, Batched({ timers : TimerRegs, last_at : Instant })]
 	try_batch_ticks_to_known_next = |rgs, limit, first_at, mask| {
-		batch_one : TimerReg, TimerSelection, U64, Bool -> { counter : U16, next_tick_at : [None, At(U64)], last_at : [None, At(U64)] }
+		batch_one : TimerReg, TimerSelection, Instant, Bool -> { counter : U16, next_tick_at : EventTime, last_at : EventTime }
 		batch_one = |reg, selection, batch_limit, batch_overflow| {
-			if (batch_overflow) return { counter: 0xFFFF, next_tick_at: At(batch_limit + 1), last_at: At(batch_limit) }
+			if (batch_overflow)
+				return { counter: 0xFFFF, next_tick_at: At(batch_limit.next()), last_at: At(batch_limit) }
 
 			unchanged =
 				{ counter: reg.counter, next_tick_at: reg.next_tick_at, last_at: None }
@@ -273,12 +275,12 @@ TimerRegs :: {
 			match clock_period(reg, selection) {
 				NoClock => unchanged
 				Period(p) => {
-					num_of_timer_tick_until_batch_limit = 1 + (batch_limit.minus_wrap(t)) // p
+					num_of_timer_tick_until_batch_limit = 1 + batch_limit.since(t).div_trunc_by(p)
 					# batch_limit is before overflow, so counter + tick count fits in U16.
 					new_counter = reg.counter + num_of_timer_tick_until_batch_limit.to_u16_wrap()
-					next_tick_time = t + num_of_timer_tick_until_batch_limit * p
+					next_tick_time = t.advance(p.times(num_of_timer_tick_until_batch_limit))
 					new_tick_at = At(next_tick_time)
-					last_at = At(next_tick_time - p)
+					last_at = At(next_tick_time.retreat(p))
 					{ counter: new_counter, next_tick_at: new_tick_at, last_at: last_at }
 				}
 			}
@@ -311,12 +313,12 @@ TimerRegs :: {
 		batch_limit = match winner {
 			None => limit
 			At(t) => {
-				if (t == 0) return NoBatch
-				limit.min(t.minus_wrap(1))
+				if (t == Instant.zero) return NoBatch
+				limit.min(t.prev())
 			}
 		}
 		if (first_at > batch_limit) return NoBatch
-		if (mask != 0 and batch_limit == U64.highest) return NoBatch
+		if (mask != 0 and batch_limit == Instant.highest) return NoBatch
 		r0 = batch_one(rgs.timer0, Timer0, batch_limit, batch_t0)
 		r1 = batch_one(rgs.timer1, Timer1, batch_limit, batch_t1)
 		r2 = batch_one(rgs.timer2, Timer2, batch_limit, batch_t2)
@@ -343,7 +345,7 @@ TimerRegs :: {
 		})
 	}
 
-	next_batch_boundary_at : TimerRegs, U8 -> [None, At(U64)]
+	next_batch_boundary_at : TimerRegs, U8 -> EventTime
 	next_batch_boundary_at = |rgs, mask| {
 		earlier_event(
 			earlier_event(
@@ -361,8 +363,8 @@ TimerRegs :: {
 	repeated_overflow_candidates = |rgs| {
 		empty : OverflowCandidates
 		empty = { candidates: 0, requests_irq: 0 }
-		if (rgs.synced_at == U64.highest) return empty
-		expected_tick = At(rgs.synced_at + 1)
+		if (rgs.synced_at == Instant.highest) return empty
+		expected_tick = At(rgs.synced_at.next())
 
 		add_timer : OverflowCandidates, TimerReg, TimerSelection, U16 -> OverflowCandidates
 		add_timer = |cur, reg, selection, nxt_timer_reg_control| {
@@ -370,7 +372,7 @@ TimerRegs :: {
 			# Before batching, the caller checks whether a FIFO needs the overflow
 			# or a timer IRQ still needs delivery
 			if (reg.counter != 0xFFFF or reg.reload != 0xFFFF) return cur
-			if (clock_period(reg, selection) != Period(1)) return cur
+			if (clock_period(reg, selection) != Period(Duration.one)) return cur
 			# Make sure there is no reload/ctrl change
 			if (reg.pending_reload != None or reg.pending_control != None) return cur
 			if (reg.startup_reload_at != None or reg.next_tick_at != expected_tick) return cur
@@ -414,7 +416,7 @@ timer_init = || {
 
 process_tick_at : TimerRegs,
 TimerSelection,
-U64 -> Try(
+Instant -> Try(
 	(TimerRegs, { overflow_mask : U8, irq_mask : U16 }),
 	[
 		StartupReloadNotImplemented,
@@ -437,7 +439,7 @@ process_tick_at = |rgs, selection, at| {
 						# when at is triggered it should just be Clock mode
 						(rgs_after_tick, masks) = tick(rgs, selection, Clock)
 						reg_after_tick = pick_reg(rgs_after_tick, selection)
-						reg_with_next = { ..reg_after_tick, next_tick_at: At(at + p) }
+						reg_with_next = { ..reg_after_tick, next_tick_at: At(at.advance(p)) }
 						current = put_reg(rgs_after_tick, selection, reg_with_next)
 						Ok((current, masks))
 					}
@@ -507,7 +509,7 @@ timer_tick = |reg| {
 	}
 }
 
-apply_pending_reload : TimerReg, U64 -> TimerReg
+apply_pending_reload : TimerReg, Instant -> TimerReg
 apply_pending_reload = |reg, now| {
 	match reg.pending_reload {
 		None => reg
@@ -521,7 +523,7 @@ apply_pending_reload = |reg, now| {
 	}
 }
 
-apply_pending_control : TimerReg, U64, TimerSelection -> TimerReg
+apply_pending_control : TimerReg, Instant, TimerSelection -> TimerReg
 apply_pending_control = |reg, now, selection| {
 	match reg.pending_control {
 		None => reg
@@ -542,7 +544,7 @@ apply_pending_control = |reg, now, selection| {
 				match period {
 					Period(p) => {
 						..intermediate_reg,
-						next_tick_at: At(x.at + (p - x.at.mod_by(p))),
+						next_tick_at: At(x.at.advance(p - x.at.mod_by(p))),
 					}
 					NoClock => { ..intermediate_reg, next_tick_at: None } # Already enabled here, so NoClock -> cascade.
 				}
@@ -556,11 +558,11 @@ apply_pending_control = |reg, now, selection| {
 					NoClock => { ..intermediate_reg, counter: reg.reload, next_tick_at: None }
 					Period(p) => {
 						remainder = x.at.mod_by(p)
-						next_multiple = x.at + (p - remainder)
+						next_multiple = x.at.advance(p - remainder)
 						# https://codeberg.org/nba-emu/NanoBoyAdvance/issues/331
 						# TLDR, When a timer is re-enabled with counter == 0xFFFF, it may overflow
 						# before the startup reload takes effect, requesting an IRQ if enabled.
-						if remainder == 0 and reg.counter == 0xFFFF {
+						if remainder == Duration.zero and reg.counter == 0xFFFF {
 							{
 								..intermediate_reg,
 								next_tick_at: At(next_multiple),
@@ -569,7 +571,7 @@ apply_pending_control = |reg, now, selection| {
 						} else {
 							{
 								..intermediate_reg,
-								next_tick_at: At(next_multiple + 1),
+								next_tick_at: At(next_multiple.next()),
 								counter: reg.reload,
 							}
 						}
@@ -601,7 +603,7 @@ put_reg = |rgs, selection, reg| {
 	}
 }
 
-clock_period : TimerReg, TimerSelection -> [NoClock, Period(U64)]
+clock_period : TimerReg, TimerSelection -> [NoClock, Period(Duration)]
 clock_period = |reg, selection| {
 	if !Bits.get_ith_bit_u16_certain(reg.control, 7) {
 		NoClock
@@ -609,15 +611,15 @@ clock_period = |reg, selection| {
 		NoClock
 	} else {
 		match reg.control.bitwise_and(0b11) {
-			0 => Period(1)
-			0b1 => Period(64)
-			0b10 => Period(256)
-			_ => Period(1024)
+			0 => Period(Duration.one)
+			0b1 => Period(Duration.from_u64(64))
+			0b10 => Period(Duration.from_u64(256))
+			_ => Period(Duration.from_u64(1024))
 		}
 	}
 }
 
-earlier_event : [None, At(U64)], [None, At(U64)] -> [None, At(U64)]
+earlier_event : EventTime, EventTime -> EventTime
 earlier_event = |t1, t2| {
 	match (t1, t2) {
 		(None, None) => None
@@ -626,7 +628,7 @@ earlier_event = |t1, t2| {
 	}
 }
 
-later_event : [None, At(U64)], [None, At(U64)] -> [None, At(U64)]
+later_event : EventTime, EventTime -> EventTime
 later_event = |t1, t2| {
 	match (t1, t2) {
 		(None, None) => None
@@ -635,7 +637,7 @@ later_event = |t1, t2| {
 	}
 }
 
-timer_next_event_at : TimerReg -> [None, At(U64)]
+timer_next_event_at : TimerReg -> EventTime
 timer_next_event_at = |reg| {
 	earlier_event(
 		earlier_event(
@@ -652,7 +654,7 @@ timer_next_event_at = |reg| {
 	)
 }
 
-moment_needs_process : TimerReg, TimerSelection, Bool -> [None, At(U64)]
+moment_needs_process : TimerReg, TimerSelection, Bool -> EventTime
 moment_needs_process = |reg, selection, batch_overflow| {
 	tick_boundary = match reg.next_tick_at {
 		None => None
@@ -661,8 +663,8 @@ moment_needs_process = |reg, selection, batch_overflow| {
 			NoClock => At(t)
 			Period(p) => {
 				# Overflow occurs on tick (65536 - counter)
-				delta = U64.minus_wrap(65535, reg.counter.to_u64()).times_wrap(p)
-				if (delta > U64.highest - t) At(t) else At(t.plus_wrap(delta))
+				delta = p.times(65535 - reg.counter.to_u64())
+				if (t > Instant.highest.retreat(delta)) At(t) else At(t.advance(delta))
 			}
 		}
 	}

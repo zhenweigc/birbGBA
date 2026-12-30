@@ -1,8 +1,13 @@
 import ../Utils/Bits
+import ../Cycles exposing [Duration]
+
 import SoundTypes exposing [DirectMixInput, EnvelopeState, FifoRequests, PsgMixInput]
 import SoundSquare
 import SoundNoise
 import SoundWave
+
+frame_tick_period : Duration
+frame_tick_period = Duration.from_u64(32768)
 
 Sound1Reg : {
 	sound1_cntl : U16,
@@ -14,7 +19,7 @@ Sound1State : {
 	enabled : Bool,
 	length_counter : U8,
 	envelope : EnvelopeState,
-	frequency_timer : U32,
+	frequency_timer : Duration,
 	duty_position : U8,
 	sweep_shadow : U16,
 	sweep_timer : U8,
@@ -31,7 +36,7 @@ Sound2State : {
 	enabled : Bool,
 	length_counter : U8,
 	envelope : EnvelopeState,
-	frequency_timer : U32,
+	frequency_timer : Duration,
 	duty_position : U8,
 }
 
@@ -44,7 +49,7 @@ Sound3Reg : {
 Sound3State : {
 	enabled : Bool,
 	length_counter : U16,
-	frequency_timer : U32,
+	frequency_timer : Duration,
 	wave_position : U8,
 	current_sample : U8,
 }
@@ -58,7 +63,7 @@ Sound4State : {
 	enabled : Bool,
 	length_counter : U8,
 	envelope : EnvelopeState,
-	frequency_timer : U32,
+	frequency_timer : Duration,
 	lfsr : U16,
 	output_high : Bool,
 	# Shutdown PSG4 DAC does clear enable bit
@@ -93,7 +98,7 @@ SoundState :: {
 	fifo_a : SoundFIFO,
 	fifo_b : SoundFIFO,
 	next_frame_step : U8,
-	cycles_to_frame_tick : U32,
+	cycles_to_frame_tick : Duration,
 }.{
 	init : () -> SoundState
 	init = || {
@@ -114,7 +119,7 @@ SoundState :: {
 			fifo_a: sound_fifo_init(),
 			fifo_b: sound_fifo_init(),
 			next_frame_step: 0,
-			cycles_to_frame_tick: 32768,
+			cycles_to_frame_tick: frame_tick_period,
 		}
 	}
 
@@ -153,26 +158,26 @@ SoundState :: {
 			or state.sound4state.enabled or state.sound4state.held_level != 0
 	}
 
-	advance_psg : SoundState, U64 -> SoundState
+	advance_psg : SoundState, Duration -> SoundState
 	advance_psg = |state, elapsed_cycles| {
 		# Master on -> the 8-step PSG clock keeps ticking, regardless PSG1/2 on/off
 		# FYI the 512Hz clock for this stepping DOES tick when master off
-		if (elapsed_cycles == 0) return state
+		if (elapsed_cycles == Duration.zero) return state
 
 		if !master_enabled(state) {
-			until_tick = state.cycles_to_frame_tick.to_u64()
+			until_tick = state.cycles_to_frame_tick
 			remaining = if elapsed_cycles < until_tick {
-				(until_tick.minus_wrap(elapsed_cycles)).to_u32_wrap()
+				until_tick - elapsed_cycles
 			} else { # 32768 comes from the 512 Hz fixed clock for PSGs
-				32768 - (elapsed_cycles.minus_wrap(until_tick)).mod_by(32768).to_u32_wrap()
+				frame_tick_period - (elapsed_cycles - until_tick).mod_by(frame_tick_period)
 			} # CPU needs to go this many cyces for it to tick once
 			return { ..state, cycles_to_frame_tick: remaining }
 		}
 
 		var $left = elapsed_cycles
 		var $cur = state
-		while $left > 0 {
-			until_tick = $cur.cycles_to_frame_tick.to_u64()
+		while $left > Duration.zero {
+			until_tick = $cur.cycles_to_frame_tick
 			chunk = $left.min(until_tick) # A sweep at the tick can change frequency/stop PSG1, handle separately
 			$cur = {
 				..$cur,
@@ -181,13 +186,13 @@ SoundState :: {
 				sound3state: sound3_advance_phase($cur.sound3, $cur.sound3state, chunk, $cur.wave_ram),
 				sound4state: sound4_advance_phase($cur.sound4, $cur.sound4state, chunk),
 			}
-			$left = $left.minus_wrap(chunk)
+			$left = $left - chunk
 			if chunk < until_tick {
-				$cur = { ..$cur, cycles_to_frame_tick: (until_tick.minus_wrap(chunk)).to_u32_wrap() }
+				$cur = { ..$cur, cycles_to_frame_tick: until_tick - chunk }
 			} else {
 				step = $cur.next_frame_step
 				$cur = psg_frame_tick($cur, step)
-				$cur = { ..$cur, next_frame_step: (step + 1).mod_by(8), cycles_to_frame_tick: 32768 }
+				$cur = { ..$cur, next_frame_step: (step + 1).mod_by(8), cycles_to_frame_tick: frame_tick_period }
 			}
 		}
 		$cur
@@ -782,7 +787,7 @@ sound1_state_init = || {
 		enabled: False,
 		length_counter: 0,
 		envelope: envelope_init(),
-		frequency_timer: 0,
+		frequency_timer: Duration.zero,
 		duty_position: 0,
 		sweep_shadow: 0,
 		sweep_timer: 0,
@@ -861,9 +866,9 @@ sound1_sweep_tick = |reg, state| {
 	)
 }
 
-sound1_advance_phase : Sound1Reg, Sound1State, U64 -> Sound1State
+sound1_advance_phase : Sound1Reg, Sound1State, Duration -> Sound1State
 sound1_advance_phase = |reg, state, elapsed_cycles| {
-	if (elapsed_cycles == 0 or !state.enabled) return state
+	if (elapsed_cycles == Duration.zero or !state.enabled) return state
 	{ frequency_timer, duty_position } =
 		SoundSquare.square_advance_phase(
 			reg.sound1_cntx,
@@ -905,7 +910,7 @@ sound2_state_init = || {
 	enabled: False,
 	length_counter: 0,
 	envelope: envelope_init(),
-	frequency_timer: 0,
+	frequency_timer: Duration.zero,
 	duty_position: 0,
 }
 
@@ -930,9 +935,9 @@ sound2_trigger = |reg, state, next_frame_step| {
 
 # Generally called by Machine, given current state of PSG2 & this amount of cycles
 # What will the PSG2 look like?
-sound2_advance_phase : Sound2Reg, Sound2State, U64 -> Sound2State
+sound2_advance_phase : Sound2Reg, Sound2State, Duration -> Sound2State
 sound2_advance_phase = |reg, state, elapsed_cycles| {
-	if (elapsed_cycles == 0 or !state.enabled) return state
+	if (elapsed_cycles == Duration.zero or !state.enabled) return state
 	{ frequency_timer, duty_position } =
 		SoundSquare.square_advance_phase(
 			reg.sound2_cnth,
@@ -973,7 +978,7 @@ sound3_state_init : () -> Sound3State
 sound3_state_init = || {
 	enabled: False,
 	length_counter: 0,
-	frequency_timer: 0,
+	frequency_timer: Duration.zero,
 	wave_position: 0,
 	current_sample: 0,
 }
@@ -997,9 +1002,9 @@ sound3_trigger = |reg, state, next_frame_step| {
 	}
 }
 
-sound3_advance_phase : Sound3Reg, Sound3State, U64, List(U8) -> Sound3State
+sound3_advance_phase : Sound3Reg, Sound3State, Duration, List(U8) -> Sound3State
 sound3_advance_phase = |reg, state, elapsed_cycles, wave_ram| {
-	if (elapsed_cycles == 0 or !state.enabled) return state
+	if (elapsed_cycles == Duration.zero or !state.enabled) return state
 	{ frequency_timer, wave_position, current_sample } =
 		SoundWave.wave_advance_phase(
 			reg.sound3_cntl,
@@ -1064,25 +1069,25 @@ sound4_state_init = || {
 	enabled: False,
 	length_counter: 0,
 	envelope: envelope_init(),
-	frequency_timer: 0,
+	frequency_timer: Duration.zero,
 	lfsr: 0,
 	output_high: False,
 	held_level: 0,
 }
 
-sound4_advance_phase : Sound4Reg, Sound4State, U64 -> Sound4State
+sound4_advance_phase : Sound4Reg, Sound4State, Duration -> Sound4State
 sound4_advance_phase = |reg, state, elapsed_cycles| {
-	if (elapsed_cycles == 0) return state
+	if (elapsed_cycles == Duration.zero) return state
 
 	if !state.enabled {
 		if (state.held_level == 0) return state
 
-		remaining = state.frequency_timer.to_u64()
+		remaining = state.frequency_timer
 		if elapsed_cycles >= remaining {
-			return { ..state, frequency_timer: 0, held_level: 0 }
+			return { ..state, frequency_timer: Duration.zero, held_level: 0 }
 		}
 
-		return { ..state, frequency_timer: (remaining.minus_wrap(elapsed_cycles)).to_u32_wrap() }
+		return { ..state, frequency_timer: remaining - elapsed_cycles }
 	}
 
 	{ frequency_timer, lfsr, output_high } =

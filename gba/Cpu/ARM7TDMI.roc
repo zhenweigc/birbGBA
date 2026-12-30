@@ -111,7 +111,21 @@ ARM7TDMI := {
 	spsr_und : U32,
 	spsr_abt : U32,
 }.{
-	Execution_outcome : { core : ARM7TDMI, pc_status : PC_status, remaining_cycles : U64 }
+	InternalCycles :: U64.{ # I really dont want to import any more file into ARM7
+		zero : InternalCycles
+		zero = InternalCycles.(0)
+
+		one : InternalCycles
+		one = InternalCycles.(1)
+
+		from_u64 : U64 -> InternalCycles
+		from_u64 = |x| InternalCycles.(x)
+
+		to_u64 : InternalCycles -> U64
+		to_u64 = |InternalCycles.(x)| x
+	}
+
+	Execution_outcome : { core : ARM7TDMI, pc_status : PC_status, remaining_cycles : InternalCycles }
 	ReqWidth : [W8, W16, W32]
 	ReqKind : [Sequential, NonSequential]
 	Rotation : [Identity, RotRight(U8), SignedExtend8, SignedExtend16]
@@ -224,7 +238,7 @@ ARM7TDMI := {
 					ModeChanges({ spsr : U32 }),
 				],
 				isThumb : Bool,
-				remaining_cycles : U64,
+				remaining_cycles : InternalCycles,
 			},
 		),
 	]
@@ -249,7 +263,7 @@ ARM7TDMI := {
 		),
 	]
 
-	post_memory_op_arm_thumb_dispatcher : ARM7TDMI, WriteBackAction, PC_status, Bool, U64 -> Execution_state
+	post_memory_op_arm_thumb_dispatcher : ARM7TDMI, WriteBackAction, PC_status, Bool, InternalCycles -> Execution_state
 	post_memory_op_arm_thumb_dispatcher = |c, wba, pcs, isThumb, remaining_cycles| {
 		outcome = match wba {
 			NoWriteBack => { core: c, pc_status: pcs, remaining_cycles }
@@ -301,7 +315,7 @@ ARM7TDMI := {
 						x.wba,
 						if (x.rd == R15) PCWritten else PCSequential,
 						x.isThumb,
-						1,
+						InternalCycles.one,
 					),
 				)
 			}
@@ -416,13 +430,13 @@ ARM7TDMI := {
 		nuker = |x| x.bitwise_and(x.minus_wrap(1))
 		match wc {
 			StoreAndFinish(x) =>
-				Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, 0))
+				Ok(post_memory_op_arm_thumb_dispatcher(c, x.wba, PCSequential, x.isThumb, InternalCycles.zero))
 			WriteMultiple(x) => {
 				(core, pending_wba) =
 					take_arm_block_writeback(c, x.wba, x.isThumb, x.kind == UserBank)
 				new_mask = nuker(x.mask)
 				if new_mask == 0 {
-					Ok(post_memory_op_arm_thumb_dispatcher(core, pending_wba, PCSequential, x.isThumb, 0))
+					Ok(post_memory_op_arm_thumb_dispatcher(core, pending_wba, PCSequential, x.isThumb, InternalCycles.zero))
 				} else {
 					val = {
 						next_gpr = gpr_from_idx(new_mask.count_trailing_zero_bits())?
@@ -458,7 +472,7 @@ ARM7TDMI := {
 				}
 			}
 			SetRegAndFinish(x) =>
-				Ok(post_memory_op_arm_thumb_dispatcher(cpu_setReg(x.rd, c, x.val), NoWriteBack, PCSequential, x.isThumb, 1))
+				Ok(post_memory_op_arm_thumb_dispatcher(cpu_setReg(x.rd, c, x.val), NoWriteBack, PCSequential, x.isThumb, InternalCycles.one))
 		}
 	}
 
@@ -852,7 +866,7 @@ arm_instructions_execute = |op, c| {
 					arm_instructions_settle({
 						core: arm_psr_transfer_execute(op, c)?,
 						pc_status: PCSequential,
-						remaining_cycles: 0,
+						remaining_cycles: InternalCycles.zero,
 					}),
 				)
 			}
@@ -860,14 +874,14 @@ arm_instructions_execute = |op, c| {
 				arm_instructions_settle({
 					core: arm_branch_exchange_execute(op, c)?,
 					pc_status: PCWritten,
-					remaining_cycles: 0,
+					remaining_cycles: InternalCycles.zero,
 				}),
 			)
 			Branch => Ok(
 				arm_instructions_settle({
 					core: arm_branch_execute(op, c),
 					pc_status: PCWritten,
-					remaining_cycles: 0,
+					remaining_cycles: InternalCycles.zero,
 				}),
 			)
 			Multiply => Ok(
@@ -888,7 +902,7 @@ arm_instructions_execute = |op, c| {
 				arm_instructions_settle({
 					core: arm_software_interrupt_execute(c),
 					pc_status: PCWritten,
-					remaining_cycles: 0,
+					remaining_cycles: InternalCycles.zero,
 				}),
 			)
 			SingleDataTransfer => arm_single_data_transfer_execute(op, c)
@@ -897,14 +911,14 @@ arm_instructions_execute = |op, c| {
 				arm_instructions_settle({
 					core: arm_undefined_instruction_execute(c),
 					pc_status: PCWritten,
-					remaining_cycles: 0,
+					remaining_cycles: InternalCycles.zero,
 				}),
 			)
 			BlockDataTransfer => arm_block_data_transfer_execute(op, c)
 			SingleDataSwap => arm_single_data_swap_execute(op, c)
 		}
 	} else {
-		Ok(arm_instructions_settle({ core: c, pc_status: PCSequential, remaining_cycles: 0 }))
+		Ok(arm_instructions_settle({ core: c, pc_status: PCSequential, remaining_cycles: InternalCycles.zero }))
 	}
 }
 
@@ -956,7 +970,8 @@ arm_data_processing_execute : U32, ARM7TDMI -> Try(Execution_outcome, [NoSPSR])
 arm_data_processing_execute = |op, c| {
 	alu_op = arm_data_processing_decode(op)
 	res = arm_data_processing_calculate(op, c, alu_op)
-	shift_cycles = if (arm_data_processing_uses_register_shift(op)) 1 else 0
+	shift_cycles =
+		if (arm_data_processing_uses_register_shift(op)) InternalCycles.one else InternalCycles.zero
 	rd = get_gpr_12_15(op)
 	s_flag = arm_s_flag(op)
 	if data_processing_writes_rd(alu_op) {
@@ -1580,7 +1595,7 @@ arm_halfword_data_transfer_execute = |op, c| {
 			arm_instructions_settle({
 				core: arm_undefined_instruction_execute(c),
 				pc_status: PCWritten,
-				remaining_cycles: 0,
+				remaining_cycles: InternalCycles.zero,
 			}),
 		)
 		_ if (!p_bit and w_bit) => Err(UNPREDICTABLE)
@@ -1788,7 +1803,7 @@ arm_block_data_transfer_execute = |op, c| {
 							UserBank
 						},
 						isThumb: False,
-						remaining_cycles: 1,
+						remaining_cycles: InternalCycles.one,
 					}),
 					access_kind: NonSequential,
 				}),
@@ -1958,7 +1973,7 @@ thumb_push_pop_execute = |op, c| {
 					}),
 					kind: CurrentBank,
 					isThumb: True,
-					remaining_cycles: if (no_reg_selected) 0 else 1,
+					remaining_cycles: if (no_reg_selected) InternalCycles.zero else InternalCycles.one,
 				}),
 				access_kind: NonSequential,
 			})
@@ -2037,7 +2052,7 @@ thumb_block_data_transfer_execute = |op, c| {
 					wba: if (rn_included(op)) NoWriteBack else potential_wba,
 					kind: CurrentBank,
 					isThumb: True,
-					remaining_cycles: if (no_reg_selected) 0 else 1,
+					remaining_cycles: if (no_reg_selected) InternalCycles.zero else InternalCycles.one,
 				}),
 				access_kind: NonSequential,
 			})
@@ -2078,7 +2093,7 @@ thumb_undefined_instruction_execute = |c| {
 	{
 		core: cpu_setReg(R15, cpu_setReg(R14, c_und, r14_und_new_val), 0x4),
 		pc_status: PCWritten,
-		remaining_cycles: 0,
+		remaining_cycles: InternalCycles.zero,
 	}
 }
 
@@ -2092,7 +2107,7 @@ thumb_software_interrupt_execute = |c| {
 	{
 		core: cpu_setReg(R15, cpu_setReg(R14, c_sup, r14_svc_new_val), 0x8),
 		pc_status: PCWritten,
-		remaining_cycles: 0,
+		remaining_cycles: InternalCycles.zero,
 	}
 }
 
@@ -2107,7 +2122,7 @@ thumb_branch_execute = |op, c| {
 		signed_immed_11 = Bits.get_seg_of_u16_certain(op, 0, 11)
 		extended_immed = Bits.signed_extend_u32(signed_immed_11.to_u32(), 11)
 		pc = U32.plus_wrap(old_PC.plus_wrap(4), extended_immed.shl_wrap(1))
-		Ok({ core: cpu_setReg(R15, c, pc), pc_status: PCWritten, remaining_cycles: 0 })
+		Ok({ core: cpu_setReg(R15, c, pc), pc_status: PCWritten, remaining_cycles: InternalCycles.zero })
 	} else if Bits.bits_match_16(op, 0b1111_000000000000, 0b1101_000000000000) {
 		old_PC = cpu_getReg(R15, c)
 		signed_immed_8 = Bits.get_seg_of_u16_certain(op, 0, 8)
@@ -2120,10 +2135,10 @@ thumb_branch_execute = |op, c| {
 			Ok({
 				core: cpu_setReg(R15, c, U32.plus_wrap(old_PC.plus_wrap(4), extended_immed.shl_wrap(1))),
 				pc_status: PCWritten,
-				remaining_cycles: 0,
+				remaining_cycles: InternalCycles.zero,
 			})
 		} else {
-			Ok({ core: c, pc_status: PCSequential, remaining_cycles: 0 })
+			Ok({ core: c, pc_status: PCSequential, remaining_cycles: InternalCycles.zero })
 		}
 	} else if Bits.bits_match_16(op, 0b111111111_0_000_111, 0b010001110_0_000_000) {
 		rm = gpr_from_low4(Bits.get_seg_of_u16_certain(op, 3, 4).to_u8_wrap())
@@ -2136,7 +2151,7 @@ thumb_branch_execute = |op, c| {
 			Ok({
 				core: { ..pc_update, cpsr: new_cpsr },
 				pc_status: PCWritten,
-				remaining_cycles: 0,
+				remaining_cycles: InternalCycles.zero,
 			})
 		}
 	} else if Bits.bits_match_16(op, 0b111_0000000000000, 0b111_0000000000000) {
@@ -2149,7 +2164,7 @@ thumb_branch_execute = |op, c| {
 			Ok({
 				core: cpu_setReg(R14, c, old_PC.plus_wrap(extended_immed.shl_wrap(12)).plus_wrap(4)),
 				pc_status: PCSequential,
-				remaining_cycles: 0,
+				remaining_cycles: InternalCycles.zero,
 			})
 		} else if h == 0b11 {
 			pc = cpu_getReg(R14, c).plus_wrap(offset_11.shl_wrap(1))
@@ -2157,7 +2172,7 @@ thumb_branch_execute = |op, c| {
 			Ok({
 				core: cpu_setReg(R15, cpu_setReg(R14, c, r14_val), pc),
 				pc_status: PCWritten,
-				remaining_cycles: 0,
+				remaining_cycles: InternalCycles.zero,
 			})
 		} else {
 			Err(Branch_Type_Unknown)
@@ -2416,7 +2431,7 @@ thumb_data_processing_execute = |i, c, op| {
 				return Ok({
 					core: cpu_setReg(gpr_from_low4(rd.to_u8_wrap()), c, rd_new_val),
 					pc_status: PCSequential,
-					remaining_cycles: 0,
+					remaining_cycles: InternalCycles.zero,
 				})
 			}
 		}
@@ -2451,13 +2466,13 @@ thumb_data_processing_execute = |i, c, op| {
 						return Ok({
 							core: cpu_setReg(rd, c, res.bitwise_and(0xFFFFFFFE)), # 'When R15 is written, bit0 is IGNORED...'
 							pc_status: PCWritten,
-							remaining_cycles: 0,
+							remaining_cycles: InternalCycles.zero,
 						})
 					} else {
 						return Ok({
 							core: cpu_setReg(rd, c, res),
 							pc_status: PCSequential,
-							remaining_cycles: 0,
+							remaining_cycles: InternalCycles.zero,
 						})
 					}
 				}
@@ -2468,13 +2483,13 @@ thumb_data_processing_execute = |i, c, op| {
 						return Ok({
 							core: cpu_setReg(rd, c, rm_val.bitwise_and(0xFFFFFFFE)),
 							pc_status: PCWritten,
-							remaining_cycles: 0,
+							remaining_cycles: InternalCycles.zero,
 						})
 					} else {
 						return Ok({
 							core: cpu_setReg(rd, c, rm_val),
 							pc_status: PCSequential,
-							remaining_cycles: 0,
+							remaining_cycles: InternalCycles.zero,
 						})
 					}
 				}
@@ -2488,7 +2503,7 @@ thumb_data_processing_execute = |i, c, op| {
 					return Ok({
 						core: { ..c, cpsr: cpsr_setNZCV(c.cpsr, intermediate_res) },
 						pc_status: PCSequential,
-						remaining_cycles: 0,
+						remaining_cycles: InternalCycles.zero,
 					})
 				}
 				_ => return Err(ImpossibleFormatOpCombination({ code: op.code, format: op.format }))
@@ -3117,7 +3132,7 @@ cpsr_setNZCV = |old_cpsr, alu_op_res| {
 	)
 }
 
-multiply_cycles : U32, ARM7TDMI, Bool -> U64
+multiply_cycles : U32, ARM7TDMI, Bool -> InternalCycles
 multiply_cycles = |op, c, isLong| {
 	rs = arm_data_processing_get_rs(op)
 	rs_val = if (rs == R15) pc_inc(c.regs.r15, 12) else cpu_getReg(rs, c)
@@ -3137,5 +3152,5 @@ multiply_cycles = |op, c, isLong| {
 
 		_ => 4
 	}
-	k + (if (isLong) 1 else 0) + (if (accumulate) 1 else 0)
+	(k + (if (isLong) 1 else 0) + (if (accumulate) 1 else 0)) |> InternalCycles.from_u64
 }

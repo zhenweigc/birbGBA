@@ -1,4 +1,5 @@
 import ../Memory/BusTypes exposing [Width]
+import ../Cycles exposing [Instant]
 import SoundTypes exposing [FifoRequests, PcmSpan, StereoSample]
 import SoundState
 import SoundMix
@@ -77,12 +78,12 @@ SoundRegs :: {
 	fifo_timer_mask : SoundRegs -> U8
 	fifo_timer_mask = |rgs| SoundState.fifo_timer_mask(Box.unbox(rgs.state))
 
-	collect_pcm_between : SoundRegs, U64, U64, List(PcmSpan) -> (SoundRegs, List(PcmSpan))
+	collect_pcm_between : SoundRegs, Instant, Instant, List(PcmSpan) -> (SoundRegs, List(PcmSpan))
 	collect_pcm_between = |rgs, from, now, pending| {
 		unboxed_state = Box.unbox(rgs.state)
 		bias = SoundState.get_sound_bias(unboxed_state)
 		timing = SoundClock.pcm_timing_between(from, now, bias)
-		elapsed_cycles = now - from
+		elapsed_cycles = now.since(from)
 		if timing.frames == 0 {
 			return (
 				{ state: SoundState.advance_psg(unboxed_state, elapsed_cycles) |> Box.box },

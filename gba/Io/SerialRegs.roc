@@ -1,4 +1,5 @@
 import ../Utils/Bits
+import ../Cycles exposing [Duration, EventTime, Instant]
 
 Mode : [GP, JOY_BUS, EightBit, ThirtyTwoBit, SixteenBit, UART]
 
@@ -21,7 +22,7 @@ SerialRegs :: {
 	joytrans_l : U16,
 	joytrans_h : U16,
 	joystat : U16,
-	completion : [None, Pending(U64), At(U64)],
+	completion : [None, Pending(Duration), At(Instant)],
 }.{
 	init : () -> SerialRegs
 	init = || {
@@ -43,7 +44,7 @@ SerialRegs :: {
 		}
 	}
 
-	get_completion_at : SerialRegs -> [None, At(U64)]
+	get_completion_at : SerialRegs -> EventTime
 	get_completion_at = |rgs| {
 		match rgs.completion {
 			None | Pending(_) => None
@@ -51,17 +52,17 @@ SerialRegs :: {
 		}
 	}
 
-	schedule_pending : SerialRegs, U64 -> SerialRegs
+	schedule_pending : SerialRegs, Instant -> SerialRegs
 	schedule_pending = |rgs, given_now| {
 		# Very similar to that of DmaRegs
 		# Pending -> Req for schedule, At -> scheduled
 		match rgs.completion {
 			None | At(_) => rgs
-			Pending(x) => { ..rgs, completion: At(x.plus_wrap(given_now)) }
+			Pending(x) => { ..rgs, completion: At(given_now.advance(x)) }
 		}
 	}
 
-	complete_at : SerialRegs, U64 -> (SerialRegs, U16)
+	complete_at : SerialRegs, Instant -> (SerialRegs, U16)
 	complete_at = |rgs, given_now| {
 		if (rgs.completion != At(given_now)) return (rgs, 0)
 		new_siocnt = rgs.siocnt.bitwise_and(0b1111_1111_0111_1111)
@@ -192,10 +193,13 @@ SerialRegs :: {
 				self_counting = started and (mode == EightBit or mode == ThirtyTwoBit)
 					and Bits.get_ith_bit_u16_certain(new_siocnt, 0)
 				if self_counting {
-					transfer_cycles = match mode {
+					bit_count = match mode {
 						EightBit => 8.U64
 						_ => 32.U64
-					}.times_wrap(if (Bits.get_ith_bit_u16_certain(new_siocnt, 1)) 8 else 64)
+					}
+					bit_period =
+						(if (Bits.get_ith_bit_u16_certain(new_siocnt, 1)) 8 else 64) |> Duration.from_u64
+					transfer_cycles = bit_period.times(bit_count)
 					Ok({
 						..rgs,
 						siocnt: new_siocnt,

@@ -1,3 +1,4 @@
+import Cycles exposing [Instant]
 import Video/DisplayRegs
 import Sound/SoundRegs
 import Io/DmaRegs
@@ -262,13 +263,13 @@ IoRegs := {
 		check_key_irq(updated)
 	}
 
-	complete_serial_at : IoRegs, U64 -> IoRegs
+	complete_serial_at : IoRegs, Instant -> IoRegs
 	complete_serial_at = |rgs, at| {
 		(serials, irq_mask) = SerialRegs.complete_at(rgs.serials, at)
 		{ ..rgs, serials, irq: IrqRegs.hardware_request_interrupts(rgs.irq, irq_mask) }
 	}
 
-	complete_dma_write : IoRegs, U32, U64, U8 -> Try(IoRegs, _)
+	complete_dma_write : IoRegs, U32, Instant, U8 -> Try(IoRegs, _)
 	complete_dma_write = |rgs, aligned_addr, now, selection| {
 		serials = if aligned_addr == 0x04000128 {
 			SerialRegs.schedule_pending(rgs.serials, now)
@@ -282,7 +283,7 @@ IoRegs := {
 		Ok({ ..rgs, serials, dmas, irq })
 	}
 
-	apply_timer_result : IoRegs, U64, TimerRegs, { overflow_mask : U8, irq_mask : U16 } -> Try((IoRegs, U8), _)
+	apply_timer_result : IoRegs, Instant, TimerRegs, { overflow_mask : U8, irq_mask : U16 } -> Try((IoRegs, U8), _)
 	apply_timer_result = |rgs, at, new_timers_rgs, masks| {
 		(new_sound_rgs, fifo_requests) =
 			SoundRegs.on_timer_overflow(rgs.sound, masks.overflow_mask)?

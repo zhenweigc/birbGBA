@@ -5,6 +5,7 @@ import Memory/MemoryRegion
 import Cpu/ARM7TDMI
 import Cpu/CpuTypes exposing [EngineState, FetchState, GamePakPrefetch, Pipeline, PrefetchFields]
 import Bus
+import Cycles exposing [Duration, EventTime, Instant]
 
 BlockPhase : [Fetch, AfterDataAccess(ARM7TDMI.Execution_state)]
 
@@ -21,7 +22,7 @@ Cpu := {
 		# First fast RAM write's completion time if DMA scheduling is needed
 		# schedule_pending will add 2 to mimic the DMA delay
 		# Machine uses min(write_at, next_timer_at) when a timer event exists
-		dma_schedule_at : [None, At(U64)],
+		dma_schedule_at : EventTime,
 	}
 
 	init : () -> Cpu
@@ -48,12 +49,12 @@ Cpu := {
 		}
 	}
 
-	advance_prefetch_fill : U64, U64 -> [Pending(U64), Filled(U64)]
+	advance_prefetch_fill : Duration, Duration -> [Pending(Duration), Filled(Duration)]
 	advance_prefetch_fill = |cycles_left, idle_cycles| {
 		if idle_cycles < cycles_left {
-			Pending(cycles_left.minus_wrap(idle_cycles))
+			Pending(cycles_left - idle_cycles)
 		} else {
-			Filled(idle_cycles.minus_wrap(cycles_left))
+			Filled(idle_cycles - cycles_left)
 		}
 	}
 
@@ -78,9 +79,9 @@ Cpu := {
 		}
 	}
 
-	advance_prefetch_stream : GamePakPrefetch, U16, U64 -> GamePakPrefetch
+	advance_prefetch_stream : GamePakPrefetch, U16, Duration -> GamePakPrefetch
 	advance_prefetch_stream = |pref, waitcnt, idle_cycles| {
-		if (idle_cycles == 0) return pref
+		if (idle_cycles == Duration.zero) return pref
 		match pref {
 			Nothing => Nothing
 			Stream({ head_addr, ready_count, in_flight }) => {
@@ -127,7 +128,7 @@ Cpu := {
 
 	# Do not confuse with CPU pipeline
 	# This is Cpu consuming a prefetched halfword by Bus of Game Pak ROM
-	take_prefetched_opcode_halfword : GamePakPrefetch, U32 -> [Ready(GamePakPrefetch), WaitForFill(U64), Nothing]
+	take_prefetched_opcode_halfword : GamePakPrefetch, U32 -> [Ready(GamePakPrefetch), WaitForFill(Duration), Nothing]
 	take_prefetched_opcode_halfword = |pref, addr_requested| {
 		match pref {
 			Nothing => Nothing
@@ -147,7 +148,7 @@ Cpu := {
 	U16,
 	U32,
 	ARM7TDMI.ReqKind -> {
-		cycles : U64,
+		cycles : Duration,
 		next_prefetch : PrefetchFields,
 	}
 	# So the Cpu decided to read addr_requested, fair
@@ -157,8 +158,8 @@ Cpu := {
 		match take_prefetched_opcode_halfword(pref, addr_requested) {
 			Ready(next) =>
 				{
-					cycles: 1,
-					next_prefetch: advance_prefetch_stream(next, waitcnt, 1)
+					cycles: Duration.one,
+					next_prefetch: advance_prefetch_stream(next, waitcnt, Duration.one)
 						|> prefetch_to_fields(f.force_next_rom_fetch_nonseq),
 				}
 			WaitForFill(n) => {
@@ -171,8 +172,9 @@ Cpu := {
 				# And Cpu wants a different address, termination action will take one cycle
 				# Does not apply to prefetch with more cycles til finish
 				abort_cycles = match pref {
-					Stream({ in_flight: Filling({ cycles_left: 1, .. }), .. }) => 1
-					_ => 0.U64
+					Stream({ in_flight: Filling({ cycles_left, .. }), .. }) if cycles_left == Duration.one =>
+						Duration.one
+					_ => Duration.zero
 				}
 				kind_for_miss =
 					if (f.force_next_rom_fetch_nonseq) NonSequential else req_kind
@@ -189,7 +191,7 @@ Cpu := {
 	U16,
 	U32,
 	ARM7TDMI.ReqKind -> {
-		cycles : U64,
+		cycles : Duration,
 		next_prefetch : PrefetchFields,
 	}
 	plan_fetch32_fields = |f, waitcnt, addr_requested, req_kind| {
@@ -203,8 +205,8 @@ Cpu := {
 		match (lo, hi) {
 			(Ready(_), Ready(after_both)) =>
 				{
-					cycles: 1,
-					next_prefetch: advance_prefetch_stream(after_both, waitcnt, 1)
+					cycles: Duration.one,
+					next_prefetch: advance_prefetch_stream(after_both, waitcnt, Duration.one)
 						|> prefetch_to_fields(f.force_next_rom_fetch_nonseq),
 				}
 			(Ready(_), WaitForFill(n)) =>
@@ -227,8 +229,9 @@ Cpu := {
 				}
 			(Nothing, _) => {
 				abort_cycles = match pref {
-					Stream({ in_flight: Filling({ cycles_left: 1, .. }), .. }) => 1
-					_ => 0.U64
+					Stream({ in_flight: Filling({ cycles_left, .. }), .. }) if cycles_left == Duration.one =>
+						Duration.one
+					_ => Duration.zero
 				}
 				kind_for_miss =
 					if (f.force_next_rom_fetch_nonseq) NonSequential else req_kind
@@ -241,30 +244,23 @@ Cpu := {
 		}
 	}
 
-	advance_prefetch_fields : PrefetchFields, U16, U64 -> PrefetchFields
+	advance_prefetch_fields : PrefetchFields, U16, Duration -> PrefetchFields
 	advance_prefetch_fields = |f, waitcnt, cycles| {
 		prefetch_from_fields(f)
 			|> advance_prefetch_stream(waitcnt, cycles)
 			|> prefetch_to_fields(f.force_next_rom_fetch_nonseq)
 	}
 
-	plan_cpu_data_access_fields : PrefetchFields,
-	U16,
-	U32,
-	U32,
-	U64 -> {
-		cycles : U64,
-		next_prefetch : PrefetchFields,
-	}
+	plan_cpu_data_access_fields : PrefetchFields, U16, U32, U32, Duration -> { cycles : Duration, next_prefetch : PrefetchFields }
 	plan_cpu_data_access_fields = |f, waitcnt, pc, addr, base_cycles| {
 		region = addr.shr_wrap(24)
 
 		if region >= 0x8 and region <= 0xF { # GamePAK?
 			executing_from_rom = pc >= 0x8000000 and pc < 0xE000000
 			penalty = if executing_from_rom and f.head_addr != 0 and f.fill_left == 1 {
-				1.U64
+				Duration.one
 			} else {
-				0.U64
+				Duration.zero
 			}
 			return {
 				cycles: base_cycles + penalty,
@@ -282,7 +278,7 @@ Cpu := {
 	run_block : Bus.MemoryView, CpuTypes.RunState, CpuTypes.Limits, Bool -> Try(BlockResult, _)
 	run_block = |mv, rs, limits, irq_asserted| {
 		# Pass MemoryView explicitly to reduce per-instruction MemoryView RC overhead.
-		loop : Bus.MemoryView, ARM7TDMI, EngineState, BlockPhase, U32, U64, [None, At(U64)] -> Try(BlockResult, _)
+		loop : Bus.MemoryView, ARM7TDMI, EngineState, BlockPhase, U32, Instant, EventTime -> Try(BlockResult, _)
 		loop = |
 			current_mv,
 			core,
@@ -350,7 +346,7 @@ Cpu := {
 						)
 					cycles_needed =
 						Bus.access_cycles(current_mv.wait_cnt, request.width, request.addr, request.access_kind)
-					if (cycles_needed >= event_at.minus_wrap(engine_at_dispatch.now))
+					if (cycles_needed >= event_at.since(engine_at_dispatch.now))
 						return Ok(
 							finish_block(
 								core,
@@ -363,8 +359,9 @@ Cpu := {
 						)
 
 					first_dma_write = limits.schedule_dma and dma_scheduled_at == None
-					write_at = engine_at_dispatch.now.plus_wrap(cycles_needed)
-					if (first_dma_write and write_at > U64.highest - 2)
+					dma_delay = Duration.from_u64(2)
+					write_at = engine_at_dispatch.now.advance(cycles_needed)
+					if (first_dma_write and write_at > Instant.highest.retreat(dma_delay))
 						return Ok(
 							finish_block(
 								core,
@@ -411,12 +408,13 @@ Cpu := {
 						after_write,
 						AfterDataAccess(next_execution),
 						actions_completed,
-						if (first_dma_write) event_at.min(write_at.plus_wrap(2)) else event_at,
+						if (first_dma_write) event_at.min(write_at.advance(dma_delay)) else event_at,
 						if (first_dma_write) At(write_at) else dma_scheduled_at,
 					)
 				}
 				Complete(outcome) => {
-					if outcome.remaining_cycles >= event_at.minus_wrap(engine_at_dispatch.now) {
+					remaining = outcome.remaining_cycles.to_u64() |> Duration.from_u64
+					if remaining >= event_at.since(engine_at_dispatch.now) {
 						return Ok(
 							finish_block(
 								core,
@@ -431,16 +429,16 @@ Cpu := {
 
 					completed = {
 						..engine_at_dispatch,
-						now: engine_at_dispatch.now.plus_wrap(outcome.remaining_cycles),
+						now: engine_at_dispatch.now.advance(remaining),
 					}
-					marked = if outcome.remaining_cycles > 0 {
+					marked = if remaining > Duration.zero {
 						{
 							..completed,
 							pipeline: mark_fetch_nonsequential(completed.pipeline),
 							gamepak_prefetch: advance_prefetch_fields(
 								completed.gamepak_prefetch,
 								current_mv.wait_cnt,
-								outcome.remaining_cycles,
+								remaining,
 							),
 						}
 					} else {
@@ -488,7 +486,7 @@ Cpu := {
 						request.addr,
 						base_cycles,
 					)
-					if plan.cycles >= event_at.minus_wrap(engine_at_dispatch.now) {
+					if plan.cycles >= event_at.since(engine_at_dispatch.now) {
 						return Ok(
 							finish_block(
 								core,
@@ -572,7 +570,7 @@ Cpu := {
 						}
 					}
 					after_read = {
-						now: engine_at_dispatch.now.plus_wrap(plan.cycles),
+						now: engine_at_dispatch.now.advance(plan.cycles),
 						signal,
 						pipeline: mark_fetch_nonsequential(engine_at_dispatch.pipeline),
 						gamepak_prefetch: plan.next_prefetch,
@@ -606,7 +604,7 @@ Cpu := {
 	EngineState,
 	U32,
 	Bool,
-	U64 -> Try(
+	Instant -> Try(
 		CpuTypes.FetchResult(EngineState),
 		_,
 	)
@@ -648,7 +646,7 @@ Cpu := {
 	U32,
 	BusTypes.HalfOrWord,
 	BusTypes.ReqKind,
-	U64 -> Try(
+	Instant -> Try(
 		CpuTypes.FetchResult(FetchState),
 		_,
 	)
@@ -665,12 +663,12 @@ Cpu := {
 			{ cycles: fetch_cycles(mv.wait_cnt, addr, width, req_kind), next_prefetch: rs.gamepak_prefetch }
 		}
 		cycles_needed = plan.cycles
-		if (cycles_needed >= event_at.minus_wrap(rs.now)) return Ok(NeedsSlow)
+		if (cycles_needed >= event_at.since(rs.now)) return Ok(NeedsSlow)
 
 		if addr >= 0x4000 and addr < 0x100_0000 { # Unmapped reigon right after BIOS
 			alignment = if (width == W16) 2 else 4
 			if (addr.mod_by(alignment) != 0) return Err(MisalignedAddress(addr))
-			new_rs = { ..rs, now: rs.now.plus_wrap(cycles_needed) }
+			new_rs = { ..rs, now: rs.now.advance(cycles_needed) }
 			Ok(Fetched({ state: new_rs, code: Unmapped(addr) }))
 		} else {
 			cxt = {
@@ -710,7 +708,7 @@ Cpu := {
 				Fetched({
 					state: {
 						..rs,
-						now: rs.now.plus_wrap(cycles_needed),
+						now: rs.now.advance(cycles_needed),
 						signal,
 						gamepak_prefetch: plan.next_prefetch,
 					},
@@ -724,7 +722,7 @@ Cpu := {
 	FetchState,
 	U32,
 	Bool,
-	U64 -> Try(
+	Instant -> Try(
 		[Reloaded(FetchState, CpuTypes.ReadyPipeline), NeedsSlow],
 		_,
 	)
@@ -781,12 +779,12 @@ init_hot = || {
 	}
 }
 
-fetch_cycles : U16, U32, BusTypes.HalfOrWord, BusTypes.ReqKind -> U64
+fetch_cycles : U16, U32, BusTypes.HalfOrWord, BusTypes.ReqKind -> Duration
 fetch_cycles = |wait_cnt, addr, width, req_kind| {
-	if (addr >= 0x4000 and addr < 0x100_0000) 1 else Bus.access_cycles(wait_cnt, BusTypes.to_bus_width(width), addr, req_kind)
+	if (addr >= 0x4000 and addr < 0x100_0000) Duration.one else Bus.access_cycles(wait_cnt, BusTypes.to_bus_width(width), addr, req_kind)
 }
 
-finish_block : ARM7TDMI, EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, [None, At(U64)] -> BlockResult
+finish_block : ARM7TDMI, EngineState, U32, CpuTypes.BlockExit, Bus.MemoryView, EventTime -> BlockResult
 finish_block = |core, engine, actions_completed, exit_reason, mv, dma_schedule_at| {
 	{ # Literally just put pieces back, nothing special
 		state: {
@@ -871,7 +869,7 @@ prefetch_from_fields = |f| {
 	} else {
 		Filling({
 			addr: f.head_addr + 2 * f.ready_count.to_u32(),
-			cycles_left: f.fill_left.to_u64(),
+			cycles_left: f.fill_left |> Duration.from_u8,
 		})
 	}
 	Stream({ head_addr: f.head_addr, ready_count: f.ready_count, in_flight })

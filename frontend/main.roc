@@ -11,6 +11,7 @@ import rr.Texture
 import rr.Assets
 import rr.Trace
 
+import gba.Cycles exposing [Duration, Instant]
 import gba.Machine
 import gba.Save
 
@@ -22,7 +23,7 @@ import SaveManager
 Model : {
 	machine : Machine,
 	texture : Texture,
-	next_vblank : U64,
+	next_vblank : Instant,
 	frame_pacing : FramePacing,
 	paused : Bool,
 	layout_pick : U64,
@@ -63,7 +64,7 @@ init! = App.init(
 		Ok({
 			machine,
 			texture,
-			next_vblank: 160 * 1232,
+			next_vblank: Instant.from_u64(160 * 1232),
 			frame_pacing: FramePacing.init(),
 			paused: False,
 			layout_pick: 0,
@@ -179,7 +180,7 @@ finish_close! = |model, input| {
 	}
 }
 
-advance_due! : Model, U64, U8 => Try(Model, _)
+advance_due! : Model, Instant, U8 => Try(Model, _)
 advance_due! = |model, target_cycles, frames_left| {
 	audio = model.audio.flush!() ? PcmSubmissionFailed
 
@@ -212,7 +213,7 @@ advance_due! = |model, target_cycles, frames_left| {
 			uploaded?
 			next = {
 				..advanced,
-				next_vblank: model.next_vblank + 228 * 1232,
+				next_vblank: model.next_vblank.advance(Duration.from_u64(228 * 1232)),
 			}
 			advance_due!(next, target_cycles, frames_left.minus_wrap(1))
 		}

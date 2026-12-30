@@ -1,4 +1,5 @@
 import ../Utils/Bits
+import ../Cycles exposing [Duration, EventTime, Instant]
 import ../Memory/BusTypes exposing [HalfOrWord]
 import ../Sound/SoundTypes exposing [FifoRequests]
 
@@ -15,7 +16,7 @@ DMAReg : {
 	dest_addr : U32,
 	remaining : U32,
 	phase : [Disabled, Waiting, Pending],
-	ready_at : [None, At(U64)],
+	ready_at : EventTime,
 	data_latch : U32,
 	first_unit : Bool,
 }
@@ -221,13 +222,13 @@ DmaRegs :: {
 		{ ..rgs, dma0: process(rgs.dma0), dma1: process(rgs.dma1), dma2: process(rgs.dma2), dma3: process(rgs.dma3) }
 	}
 
-	schedule_pending : DmaRegs, U64 -> DmaRegs
+	schedule_pending : DmaRegs, Instant -> DmaRegs
 	schedule_pending = |rgs, given_now| {
 		# turns out there are CYCLE diff between pending initiated
 		# and acutal IOing for DMA
 		process = |reg| {
 			if reg.phase == Pending and reg.ready_at == None {
-				{ ..reg, ready_at: At(given_now + 2) }
+				{ ..reg, ready_at: At(given_now.advance(Duration.from_u64(2))) }
 			} else {
 				reg
 			}
@@ -241,7 +242,7 @@ DmaRegs :: {
 		}
 	}
 
-	next_ready_at : DmaRegs -> [None, At(U64)]
+	next_ready_at : DmaRegs -> EventTime
 	next_ready_at = |rgs| {
 		var $res = None
 		var $idx = 0
@@ -266,13 +267,13 @@ DmaRegs :: {
 		$res
 	}
 
-	has_ready : DmaRegs, U64 -> Bool
+	has_ready : DmaRegs, Instant -> Bool
 	has_ready = |rgs, given_now| single_reg_has_ready(rgs.dma0.phase, rgs.dma0.ready_at, given_now)
 		or single_reg_has_ready(rgs.dma1.phase, rgs.dma1.ready_at, given_now)
 		or single_reg_has_ready(rgs.dma2.phase, rgs.dma2.ready_at, given_now)
 		or single_reg_has_ready(rgs.dma3.phase, rgs.dma3.ready_at, given_now)
 
-	get_reg_ready_to_io : DmaRegs, U64 -> [None, Transfer(U8, DMAReg, HalfOrWord)]
+	get_reg_ready_to_io : DmaRegs, Instant -> [None, Transfer(U8, DMAReg, HalfOrWord)]
 	get_reg_ready_to_io = |rgs, given_now| {
 		var $num = 0.U8
 		while $num < 4 {
@@ -498,7 +499,7 @@ write_cnt_h = |reg, new_cnt_h, zero_count| {
 	}
 }
 
-single_reg_has_ready : [Disabled, Waiting, Pending], [None, At(U64)], U64 -> Bool
+single_reg_has_ready : [Disabled, Waiting, Pending], EventTime, Instant -> Bool
 single_reg_has_ready = |phase, ready_at, given_now| {
 	match (phase, ready_at) {
 		(Pending, At(t)) if t <= given_now => True
