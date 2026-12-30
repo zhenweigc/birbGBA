@@ -33,7 +33,7 @@ SaveManager :: {
 					Err(e) => return Err(e)
 					Ok(meta) => {
 						ecc = SaveFormat.decode_save_meta(meta, save.len())?
-						Save.repair_save(kind, save, ecc)?
+						SaveFormat.repair_save(kind, save, ecc)?
 					}
 				}
 				Ok({ save: Save.from_save(kind, bytes)?, manager: init(dir) })
@@ -48,7 +48,7 @@ SaveManager :: {
 			None => return Ok(manager)
 			Some(payload) => payload
 		}
-		new_ecc = Save.gen_ecc_of_save(bytes)
+		new_ecc = SaveFormat.gen_ecc_of_save(bytes)
 		now = input.time.monotonic_nanos
 		match (manager.status, manager.saved) {
 			(Idle, Some(info)) if info.ecc == new_ecc => {

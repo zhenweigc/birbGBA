@@ -1,4 +1,3 @@
-import ../Utils/Golay
 import SRAM
 import EEPROM
 import FLASH
@@ -22,6 +21,15 @@ Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 			SRAM | Unrecognized => Ok(SRAM(SRAM.from_save(bytes)?))
 			EEPROM => Ok(EEPROM(EEPROM.from_save(bytes)?))
 			FLASH(size) => Ok(FLASH(FLASH.from_save(size, bytes)?))
+		}
+	}
+
+	is_valid_save_len : Kind, U64 -> Bool
+	is_valid_save_len = |kind, len| {
+		match kind {
+			SRAM | Unrecognized => SRAM.is_valid_save_len(len)
+			EEPROM => EEPROM.is_valid_save_len(len)
+			FLASH(_) => FLASH.is_valid_save_len(len)
 		}
 	}
 
@@ -78,66 +86,4 @@ Save := [SRAM(SRAM), EEPROM(EEPROM), FLASH(FLASH)].{
 			FLASH(f) => Ok(FLASH(FLASH.write8(f, offset, byte)?))
 		}
 	}
-
-	ecc_len_for : U64 -> U64
-	ecc_len_for = |byte_len| ((byte_len.plus_wrap(2)) // 3).times_wrap(3)
-
-	gen_ecc_of_save : List(U8) -> List(U8)
-	gen_ecc_of_save = |save| {
-		save.chunks_of(3).fold(
-			[],
-			|state, x| {
-				(e0, e1, e2) = Golay.encode_tri_u8((
-					x.get(0).ok_or(0),
-					x.get(1).ok_or(0),
-					x.get(2).ok_or(0),
-				))
-				state.append(e0).append(e1).append(e2)
-			},
-		)
-	}
-
-	repair_save : Kind,
-	List(U8),
-	List(U8) -> Try(
-		List(U8),
-		[InvalidSaveLength, InvalidEccLength, Uncorrectable, OutOfBounds],
-	)
-	repair_save = |kind, save, ecc| {
-		match kind {
-			SRAM | Unrecognized => {
-				if (!SRAM.is_valid_save_len(save.len())) return Err(InvalidSaveLength)
-			}
-			EEPROM => {
-				if (!EEPROM.is_valid_save_len(save.len())) return Err(InvalidSaveLength)
-			}
-			FLASH(_) => {
-				if (!FLASH.is_valid_save_len(save.len())) return Err(InvalidSaveLength)
-			}
-		}
-		if (ecc_len_for(save.len()) != ecc.len()) return Err(InvalidEccLength)
-		corrections = Golay.init_corrections()?
-		Ok(
-			save.chunks_of(3).fold_try(
-				{ offset: 0, bytes: [] },
-				|state, x| {
-					(c0, c1, c2) = Golay.decode_tri_u8(
-						(
-							x.get(0).ok_or(0),
-							x.get(1).ok_or(0),
-							x.get(2).ok_or(0),
-						),
-						(
-							ecc.get(state.offset)?,
-							ecc.get(state.offset.plus_wrap(1))?,
-							ecc.get(state.offset.plus_wrap(2))?,
-						),
-						corrections,
-					)?
-					Ok({ bytes: state.bytes.append(c0).append(c1).append(c2), offset: state.offset.plus_wrap(3) })
-				},
-			)?.bytes.take_first(save.len()),
-		)
-	}
-
 }
