@@ -57,6 +57,9 @@ Golay :: [].{
 		)
 	}
 
+	correction_table : Try(List([None, Some(U32)]), [OutOfBounds])
+	correction_table = init_corrections()
+
 	decode12 : U32, List([None, Some(U32)]) -> Try(U16, [OutOfBounds, Uncorrectable])
 	decode12 = |candidate, corrections| {
 		match corrections.get(syndrome(candidate).to_u64())? {
