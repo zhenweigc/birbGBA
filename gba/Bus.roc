@@ -97,9 +97,6 @@ Bus := {
 	restore_memory_view : (Bus, MemoryView) -> Bus
 	restore_memory_view = |(bus, mv)| { ..bus, ewram: mv.ewram, iwram: mv.iwram }
 
-	mark_saved : Bus, Save.SavedInfo -> Bus
-	mark_saved = |bus, saved| { ..bus, save: Save.mark_saved(bus.save, Some(saved)) }
-
 	read_bios_word : List(U8), U32, ReadContext -> Try(U32, [OutOfBounds, MissingBIOSLatch])
 	read_bios_word = |bios, addr, cxt| {
 		if (cxt.bios_readable) return read_le32(bios, addr.bitwise_and(0xFFFFFFFC))

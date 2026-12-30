@@ -2,7 +2,6 @@ import ../Utils/Bits
 
 EEPROM :: {
 	bytes : List(U8),
-	saved : [None, Some({ time : U64, ecc : List(U8) })],
 	phase : [
 		Idle,
 		AwaitSecondBit,
@@ -15,13 +14,10 @@ EEPROM :: {
 	size : [Unknown, Small, Large],
 }.{
 	init : () -> EEPROM
-	init = || { bytes: List.repeat(0xFF, 0x2000), saved: None, phase: Idle, size: Unknown }
+	init = || { bytes: List.repeat(0xFF, 0x2000), phase: Idle, size: Unknown }
 
 	get_bytes : EEPROM -> List(U8)
 	get_bytes = |s| s.bytes
-
-	get_saved : EEPROM -> [None, Some({ time : U64, ecc : List(U8) })]
-	get_saved = |s| s.saved
 
 	is_valid_save_len : U64 -> Bool
 	is_valid_save_len = |len| len == 512 or len == 8192
@@ -126,15 +122,11 @@ EEPROM :: {
 		}
 	}
 
-	set_saved : EEPROM, [None, Some({ time : U64, ecc : List(U8) })] -> EEPROM
-	set_saved = |eeprom, given| { ..eeprom, saved: given }
-
 	from_save : List(U8) -> Try(EEPROM, [InvalidSaveLength])
 	from_save = |bytes| {
 		if (!is_valid_save_len(bytes.len())) return Err(InvalidSaveLength)
 		Ok({
-			bytes: if (bytes.len() != 512) bytes else bytes.concat(List.repeat(0xFF, 8192 - bytes.len())),
-			saved: None,
+			bytes: if (bytes.len() != 512) bytes else bytes.concat(List.repeat(0xFF, (8192.U64).minus_wrap(bytes.len()))),
 			phase: Idle,
 			size: Unknown,
 		})

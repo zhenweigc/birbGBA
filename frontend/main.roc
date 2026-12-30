@@ -85,7 +85,7 @@ update! = |old_model, input, _io| {
 
 	if (nxt.closing) return finish_close!(nxt, input)
 	host_ns = input.time.monotonic_nanos
-	save_due = SaveManager.is_due(nxt.save_manager, nxt.machine.get_save(), host_ns)
+	save_due = SaveManager.is_due(nxt.save_manager, host_ns)
 	model = if (save_due) start_save!(nxt, input)? else nxt
 	if input.devices.is_key_pressed(KeyP) {
 		new_pause = !model.paused
@@ -149,30 +149,23 @@ render! = |model, frame| {
 	Ok({})
 }
 
-apply_save_update : SaveManager.Update, Model -> Model
-apply_save_update = |{ manager, mark_saved }, model| {
-	match mark_saved {
-		None => { ..model, save_manager: manager }
-		Some(info) => { ..model, save_manager: manager, machine: Machine.mark_saved(model.machine, info) }
-	}
-}
-
 apply_save_message : Model, Msg -> Model
-apply_save_message = |model, msg| SaveManager.finish(model.save_manager, msg) |> apply_save_update(model)
+apply_save_message = |model, msg| { ..model, save_manager: SaveManager.finish(model.save_manager, msg) }
 
 start_save! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength])
 start_save! = |model, input| {
-	SaveManager.start!(model.save_manager, model.machine.get_save(), input, |result| result)?
-		|> apply_save_update(model)
+	{
+		..model,
+		save_manager: SaveManager.start!(model.save_manager, model.machine.get_save(), input, |result| result)?,
+	}
 		|> Ok
 }
 
 finish_close! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength, Exit(I64)])
 finish_close! = |model, input| {
-	save = model.machine.get_save()
 	match model.save_manager.get_status() {
 		Saving => Ok(model)
-		Failed(_) if !SaveManager.is_due(model.save_manager, save, input.time.monotonic_nanos) => Ok(model)
+		Failed(_) if !SaveManager.is_due(model.save_manager, input.time.monotonic_nanos) => Ok(model)
 		_ => {
 			m = start_save!(model, input)?
 			if (m.save_manager.get_status() == Idle) Err(Exit(0)) else Ok(m)

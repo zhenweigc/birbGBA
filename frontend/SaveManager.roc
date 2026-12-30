@@ -8,14 +8,15 @@ import SaveFormat
 
 Status : [Idle, Saving, Failed(Files.WriteError)]
 
+SavedInfo : { time : U64, ecc : List(U8) }
+
 SaveManager :: {
 	dir : Files.Dir,
 	status : Status,
 	last_attempt_ns : U64,
+	saved : [None, Some(SavedInfo)],
 }.{
-	WriteResult : Try(Save.SavedInfo, Files.WriteError)
-
-	Update : { manager : SaveManager, mark_saved : [None, Some(Save.SavedInfo)] }
+	WriteResult : Try(SavedInfo, Files.WriteError)
 
 	get_status : SaveManager -> Status
 	get_status = |m| m.status
@@ -40,21 +41,20 @@ SaveManager :: {
 		}
 	}
 
-	start! : SaveManager, Save, App.Input(msg), (WriteResult -> msg) => Try(Update, [InvalidEccLength])
+	start! : SaveManager, Save, App.Input(msg), (WriteResult -> msg) => Try(SaveManager, [InvalidEccLength])
 	start! = |manager, save, input, to_msg| {
-		if (manager.status == Saving) return Ok({ manager, mark_saved: None })
+		if (manager.status == Saving) return Ok(manager)
 		bytes = match save.bytes_for_save() {
-			None => return Ok({ manager, mark_saved: None })
+			None => return Ok(manager)
 			Some(payload) => payload
 		}
-		saved = save.get_saved()
 		new_ecc = Save.gen_ecc_of_save(bytes)
 		now = input.time.monotonic_nanos
-		match (manager.status, saved) {
+		match (manager.status, manager.saved) {
 			(Idle, Some(info)) if info.ecc == new_ecc => {
 				return Ok({
-					manager,
-					mark_saved: Some({ ..info, time: now }),
+					..manager,
+					saved: Some({ ..info, time: now }),
 				})
 			}
 			_ => {}
@@ -71,26 +71,23 @@ SaveManager :: {
 				.map_ok(|_| { time: now, ecc: new_ecc }),
 			to_msg,
 		)
-		Ok({
-			manager: { ..manager, status: Saving, last_attempt_ns: now },
-			mark_saved: None,
-		})
+		Ok({ ..manager, status: Saving, last_attempt_ns: now })
 	}
 
-	finish : SaveManager, WriteResult -> Update
+	finish : SaveManager, WriteResult -> SaveManager
 	finish = |manager, wr| {
 		match wr {
-			Ok(info) => { manager: { ..manager, status: Idle }, mark_saved: Some(info) }
-			Err(e) => { mark_saved: None, manager: { ..manager, status: Failed(e) } }
+			Ok(info) => { ..manager, status: Idle, saved: Some(info) }
+			Err(e) => { ..manager, status: Failed(e) }
 		}
 	}
 
-	is_due : SaveManager, Save, U64 -> Bool
-	is_due = |manager, save, time| {
+	is_due : SaveManager, U64 -> Bool
+	is_due = |manager, time| {
 		match manager.status {
 			Saving => False
 			Failed(_) => time - manager.last_attempt_ns >= 1_000_000_000
-			Idle => match save.get_saved() {
+			Idle => match manager.saved {
 				None => True
 				Some(info) => time - info.time >= 1_000_000_000
 			}
@@ -104,6 +101,7 @@ init = |dir| {
 		dir,
 		status: Idle,
 		last_attempt_ns: 0,
+		saved: None,
 	}
 }
 

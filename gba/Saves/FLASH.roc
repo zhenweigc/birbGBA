@@ -2,7 +2,6 @@ import ../Utils/Bits
 
 FLASH :: {
 	bytes : List(U8),
-	saved : [None, Some({ time : U64, ecc : List(U8) })],
 	bank : [Bank0, Bank1],
 	read_mode : [ArrayData, ChipId],
 	phase : [
@@ -24,7 +23,6 @@ FLASH :: {
 	init = |size| {
 		{
 			bytes: List.repeat(0xFF, if (size == KiB64) 0x10000 else 0x20000),
-			saved: None,
 			bank: Bank0,
 			read_mode: ArrayData,
 			phase: Idle,
@@ -35,14 +33,8 @@ FLASH :: {
 	get_bytes : FLASH -> List(U8)
 	get_bytes = |f| f.bytes
 
-	get_saved : FLASH -> [None, Some({ time : U64, ecc : List(U8) })]
-	get_saved = |f| f.saved
-
 	is_valid_save_len : U64 -> Bool
 	is_valid_save_len = |len| len == 0x10000 or len == 0x20000
-
-	set_saved : FLASH, [None, Some({ time : U64, ecc : List(U8) })] -> FLASH
-	set_saved = |f, given| { ..f, saved: given }
 
 	read8 : FLASH, U32 -> Try(U8, [OutOfBounds])
 	read8 = |f, offset| {
@@ -138,7 +130,6 @@ FLASH :: {
 		Ok({
 			bytes: bytes,
 			bank: Bank0,
-			saved: None,
 			read_mode: ArrayData,
 			phase: Idle,
 			# Yes there are much more manufacturers, for minimum campatability this is fine
