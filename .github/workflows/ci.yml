@@ -1,0 +1,29 @@
+name: Basic CI
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+
+      - uses: roc-lang/setup-roc@c4ad532054c48a3a67f9eba42371d9b02e0dee55
+        with:
+          version: nightly
+          nightly-tag: nightly-2026-11-30-67e986d-safe
+          cache: false
+
+      - name: Run roc check on both frontend and headless
+        run: make check
+      - name: fmt check
+        run: roc fmt --check .
