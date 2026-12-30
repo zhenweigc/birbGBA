@@ -34,6 +34,9 @@ Model : {
 
 Msg : SaveManager.WriteResult
 
+frame_duration : Duration
+frame_duration = Duration.from_u64(228 * 1232)
+
 program = { init!, update!, render! }
 
 init! : App.Init(Model, _)
@@ -206,7 +209,7 @@ advance_due! = |model, target_cycles, frames_left| {
 			uploaded?
 			next = {
 				..advanced,
-				next_vblank: model.next_vblank.advance(Duration.from_u64(228 * 1232)),
+				next_vblank: model.next_vblank.advance(frame_duration),
 			}
 			advance_due!(next, target_cycles, frames_left.minus_wrap(1))
 		}

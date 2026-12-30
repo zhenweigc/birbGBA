@@ -59,4 +59,5 @@ fmt:
 	$(ROC) fmt .
 
 clean:
-	rm -f $(HEADLESSBIN) $(FRONTENDBIN) $(FRONTENDBIN).debug $(HEADLESSBIN).old $(FRONTENDBIN).old
+	rm -f $(FRONTENDBIN) $(FRONTENDBIN).debug $(FRONTENDBIN).old
+	rm -f $(HEADLESSBIN) $(HEADLESSBIN).old
