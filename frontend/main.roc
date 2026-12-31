@@ -20,7 +20,10 @@ import Input
 import FramePacing
 import SaveManager
 
-Model : {
+# Menu(Menu), Loading(Loading) for the future
+Model : [Playing(Game)]
+
+Game : {
 	machine : Machine,
 	texture : Texture,
 	next_vblank : Instant,
@@ -64,23 +67,32 @@ init! = App.init(
 		})?
 		Assets.set_texture_filter!(texture, Point)
 
-		Ok({
-			machine,
-			texture,
-			next_vblank: Instant.from_u64(160 * 1232),
-			frame_pacing: FramePacing.init(),
-			paused: False,
-			layout_pick: 0,
-			save_manager: manager,
-			closing: False,
-			audio: AudioOutput.init!() ? PcmOpenFailed,
-		})
+		Ok(
+			Playing({
+				machine,
+				texture,
+				next_vblank: Instant.from_u64(160 * 1232),
+				frame_pacing: FramePacing.init(),
+				paused: False,
+				layout_pick: 0,
+				save_manager: manager,
+				closing: False,
+				audio: AudioOutput.init!() ? PcmOpenFailed,
+			}),
+		)
 	},
 )
 
 update! : Model, App.Input(Msg), App.Io => Try(Model, _)
-update! = |old_model, input, _io| {
-	received = input.messages.fold(old_model, apply_save_message)
+update! = |model, input, _io| {
+	match model {
+		Playing(game) => Ok(Playing(update_game!(game, input)?))
+	}
+}
+
+update_game! : Game, App.Input(Msg) => Try(Game, _)
+update_game! = |old_game, input| {
+	received = input.messages.fold(old_game, apply_save_message)
 	nxt = match input.window.close_requested {
 		NoRequest if !input.devices.is_key_pressed(KeyEscape) => received
 		Requested | NoRequest => { ..received, closing: True }
@@ -89,42 +101,49 @@ update! = |old_model, input, _io| {
 	if (nxt.closing) return finish_close!(nxt, input)
 	host_ns = input.time.monotonic_nanos
 	save_due = SaveManager.is_due(nxt.save_manager, host_ns)
-	model = if (save_due) start_save!(nxt, input)? else nxt
+	game = if (save_due) start_save!(nxt, input)? else nxt
 	if input.devices.is_key_pressed(KeyP) {
-		new_pause = !model.paused
+		new_pause = !game.paused
 		Ok({
-			..model,
+			..game,
 			paused: new_pause,
 			frame_pacing: FramePacing.init(),
 		})
 	} else if input.devices.is_key_pressed(KeyLeftAlt) or input.devices.is_key_pressed(KeyRightAlt) {
-		Ok({ ..model, layout_pick: Input.next_layout(model.layout_pick) })
-	} else if model.paused {
-		Ok(model)
+		Ok({ ..game, layout_pick: Input.next_layout(game.layout_pick) })
+	} else if game.paused {
+		Ok(game)
 	} else {
-		gba_cycles = Machine.get_time(model.machine)
+		gba_cycles = Machine.get_time(game.machine)
 
-		pressed = Input.pressed(model.layout_pick, input.devices)?
-		m = Machine.set_pressed(model.machine, pressed)
+		pressed = Input.pressed(game.layout_pick, input.devices)?
+		m = Machine.set_pressed(game.machine, pressed)
 
-		{ pacing, target_cycles } = FramePacing.update(model.frame_pacing, host_ns, gba_cycles)
-		next = { ..model, machine: m, frame_pacing: pacing }
+		{ pacing, target_cycles } = FramePacing.update(game.frame_pacing, host_ns, gba_cycles)
+		next = { ..game, machine: m, frame_pacing: pacing }
 		advance_due!(next, target_cycles, 3)
 	}
 }
 
 render! : Model, Draw.Frame => Try({}, [Exit(I64)])
 render! = |model, frame| {
+	match model {
+		Playing(game) => render_game!(game, frame)
+	}
+}
+
+render_game! : Game, Draw.Frame => Try({}, [Exit(I64)])
+render_game! = |game, frame| {
 	frame.clear!(Color.black)
 
 	frame.texture!({
-		texture: model.texture,
+		texture: game.texture,
 		placement: Into({ x: 0, y: 0, width: 960, height: 640 }),
 	})
 
-	speed_percent = FramePacing.speed_percent(model.frame_pacing)
+	speed_percent = FramePacing.speed_percent(game.frame_pacing)
 
-	if model.paused {
+	if game.paused {
 		frame.text_at!({ position: { x: 10, y: 10 }, text: "Paused", size: 20, color: Color.red })
 	} else {
 		frame.text_at!({
@@ -134,14 +153,14 @@ render! = |model, frame| {
 			color: Color.red,
 		})
 	}
-	match model.save_manager.get_status() {
+	match game.save_manager.get_status() {
 		Failed(e) => frame.text_at!({
 			position: { x: 10, y: 40 },
 			text: "Save failed: ${Str.inspect(e)}; retrying...",
 			size: 20,
 			color: Color.red,
 		})
-		_ if model.closing => frame.text_at!({
+		_ if game.closing => frame.text_at!({
 			position: { x: 10, y: 40 },
 			text: "Saving before exit...",
 			size: 20,
@@ -152,42 +171,42 @@ render! = |model, frame| {
 	Ok({})
 }
 
-apply_save_message : Model, Msg -> Model
-apply_save_message = |model, msg| { ..model, save_manager: SaveManager.finish(model.save_manager, msg) }
+apply_save_message : Game, Msg -> Game
+apply_save_message = |game, msg| { ..game, save_manager: SaveManager.finish(game.save_manager, msg) }
 
-start_save! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength])
-start_save! = |model, input| {
+start_save! : Game, App.Input(Msg) => Try(Game, [InvalidEccLength])
+start_save! = |game, input| {
 	{
-		..model,
-		save_manager: SaveManager.start!(model.save_manager, model.machine.get_save(), input, |result| result)?,
+		..game,
+		save_manager: SaveManager.start!(game.save_manager, game.machine.get_save(), input, |result| result)?,
 	}
 		|> Ok
 }
 
-finish_close! : Model, App.Input(Msg) => Try(Model, [InvalidEccLength, Exit(I64)])
-finish_close! = |model, input| {
-	match model.save_manager.get_status() {
-		Saving => Ok(model)
-		Failed(_) if !SaveManager.is_due(model.save_manager, input.time.monotonic_nanos) => Ok(model)
+finish_close! : Game, App.Input(Msg) => Try(Game, [InvalidEccLength, Exit(I64)])
+finish_close! = |game, input| {
+	match game.save_manager.get_status() {
+		Saving => Ok(game)
+		Failed(_) if !SaveManager.is_due(game.save_manager, input.time.monotonic_nanos) => Ok(game)
 		_ => {
-			m = start_save!(model, input)?
+			m = start_save!(game, input)?
 			if (m.save_manager.get_status() == Idle) Err(Exit(0)) else Ok(m)
 		}
 	}
 }
 
-advance_due! : Model, Instant, U8 => Try(Model, _)
-advance_due! = |model, target_cycles, frames_left| {
-	audio = model.audio.flush!() ? PcmSubmissionFailed
+advance_due! : Game, Instant, U8 => Try(Game, _)
+advance_due! = |game, target_cycles, frames_left| {
+	audio = game.audio.flush!() ? PcmSubmissionFailed
 
 	# Do not advance video to avoid vid-sound split
-	if audio.has_full_block() or frames_left == 0 or Machine.get_time(model.machine) >= target_cycles {
-		return Ok({ ..model, audio })
+	if audio.has_full_block() or frames_left == 0 or Machine.get_time(game.machine) >= target_cycles {
+		return Ok({ ..game, audio })
 	}
 
 	zone_run = Trace.begin!("machine.run_until")
 	pending =
-		Machine.run_until(model.machine, target_cycles.min(model.next_vblank), 50_000000)
+		Machine.run_until(game.machine, target_cycles.min(game.next_vblank), 50_000000)
 	Trace.end!(zone_run)
 	result = pending?
 	(drained, spans) = Machine.take_pending_pcm(result.machine) # take sound samples out
@@ -195,21 +214,21 @@ advance_due! = |model, target_cycles, frames_left| {
 	appended_audio = AudioOutput.append(audio, spans)
 	flushed_audio = AudioOutput.flush!(appended_audio) ? PcmSubmissionFailed
 
-	advanced = { ..model, machine: drained, audio: flushed_audio }
+	advanced = { ..game, machine: drained, audio: flushed_audio }
 	match result.reason { # Do not go to the nxt branch until vblank reached to avoid rendering error
-		ReachedTarget if Machine.get_time(drained) < model.next_vblank => Ok(advanced)
+		ReachedTarget if Machine.get_time(drained) < game.next_vblank => Ok(advanced)
 		ReachedTarget => {
 			zone_pixels = Trace.begin!("framebuffer.rgba")
 			pixels = Machine.get_framebuffer(drained).map(rgb555_to_rgba)
 			Trace.end!(zone_pixels)
 
 			zone_upload = Trace.begin!("texture.upload")
-			uploaded = Assets.update_texture!(model.texture, pixels)
+			uploaded = Assets.update_texture!(game.texture, pixels)
 			Trace.end!(zone_upload)
 			uploaded?
 			next = {
 				..advanced,
-				next_vblank: model.next_vblank.advance(frame_duration),
+				next_vblank: game.next_vblank.advance(frame_duration),
 			}
 			advance_due!(next, target_cycles, frames_left.minus_wrap(1))
 		}
