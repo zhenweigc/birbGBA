@@ -13,9 +13,15 @@ ifneq ($(word 2,$(MODE)),)
 $(error Choose only one of: $(MODES))
 endif
 
+ifneq ($(filter regression,$(MAKECMDGOALS)),)
+ifneq ($(filter prev,$(MAKECMDGOALS)),)
+$(error No regression test with prev, I dont wanna sh more)
+endif
+endif
+
 ROCFLAGS ?= --opt=$(or $(MODE),speed)
 
-.PHONY: all check debug watch frontend headless fmt clean
+.PHONY: all check debug watch frontend headless fmt clean regression
 
 all: frontend headless
 
@@ -61,3 +67,6 @@ fmt:
 clean:
 	rm -f $(FRONTENDBIN) $(FRONTENDBIN).debug $(FRONTENDBIN).old
 	rm -f $(HEADLESSBIN) $(HEADLESSBIN).old
+
+regression: headless
+	sh tests/rom_runner.sh

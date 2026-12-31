@@ -2,6 +2,7 @@
 .vscode/
 games/
 testroms/
+results/
 /.prev.*/
 *.bin
 /runner
@@ -19,6 +20,8 @@ testroms/
 *.gba
 *.png
 *.bmp
+*.tar
+*.gz
 *.lib
 *.rrstats
 *.data
