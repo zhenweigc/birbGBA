@@ -18,6 +18,7 @@ testroms/
 /birbgba.exe
 *.gba
 *.png
+*.bmp
 *.lib
 *.rrstats
 *.data
