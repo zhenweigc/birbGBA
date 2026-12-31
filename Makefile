@@ -30,8 +30,8 @@ $(MODES): $(if $(word 2,$(MAKECMDGOALS)),,all)
 	@:
 
 check:
-	$(ROC) check --verbose $(FRONTEND)
 	$(ROC) check --verbose $(HEADLESS)
+	$(ROC) check --verbose $(FRONTEND)
 
 debug:
 	$(ROC) build $(ROCFLAGS) --debug --output=$(FRONTENDBIN).debug $(FRONTEND)
