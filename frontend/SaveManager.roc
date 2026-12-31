@@ -10,8 +10,14 @@ Status : [Idle, Saving, Failed(Files.WriteError)]
 
 SavedInfo : { time : U64, ecc : List(U8) }
 
-SaveManager :: {
+SaveFiles : {
 	dir : Files.Dir,
+	save : Files.RelativePath,
+	meta : Files.RelativePath,
+}
+
+SaveManager :: {
+	file : SaveFiles,
 	status : Status,
 	last_attempt_ns : U64,
 	saved : [None, Some(SavedInfo)],
@@ -23,12 +29,14 @@ SaveManager :: {
 
 	init! : Files.Dir, Save.Kind => Try({ manager : SaveManager, save : Save }, _)
 	init! = |dir, kind| {
-		match dir.read_bytes!("game.sav") {
-			Err(NotFound) => Ok({ save: Save.init(kind), manager: init(dir) })
+		file : SaveFiles
+		file = { dir, save: "game.sav", meta: "game.sav.meta" }
+		match dir.read_bytes!(file.save) {
+			Err(NotFound) => Ok({ save: Save.init(kind), manager: init(file) })
 
 			Err(e) => Err(e)
 			Ok(save) => {
-				bytes = match dir.read_bytes!("game.sav.meta") {
+				bytes = match dir.read_bytes!(file.meta) {
 					Err(NotFound) => save
 					Err(e) => return Err(e)
 					Ok(meta) => {
@@ -36,7 +44,7 @@ SaveManager :: {
 						SaveFormat.repair_save(kind, save, ecc)?
 					}
 				}
-				Ok({ save: Save.from_save(kind, bytes)?, manager: init(dir) })
+				Ok({ save: Save.from_save(kind, bytes)?, manager: init(file) })
 			}
 		}
 	}
@@ -64,10 +72,10 @@ SaveManager :: {
 			pending_meta: SaveFormat.encode_save_meta(new_ecc, Pending, bytes.len())?,
 			complete_meta: SaveFormat.encode_save_meta(new_ecc, Complete, bytes.len())?,
 		}
-		dir = manager.dir
+		file = manager.file
 		Task.spawn_with!(
 			input,
-			|| write_save!(dir, cxt)
+			|| write_save!(file, cxt)
 				.map_ok(|_| { time: now, ecc: new_ecc }),
 			to_msg,
 		)
@@ -95,24 +103,24 @@ SaveManager :: {
 	}
 }
 
-init : Files.Dir -> SaveManager
-init = |dir| {
+init : SaveFiles -> SaveManager
+init = |file| {
 	{
-		dir,
+		file,
 		status: Idle,
 		last_attempt_ns: 0,
 		saved: None,
 	}
 }
 
-write_save! : Files.Dir,
+write_save! : SaveFiles,
 {
 	save : List(U8),
 	pending_meta : List(U8),
 	complete_meta : List(U8),
 } => Try({}, Files.WriteError)
-write_save! = |dir, cxt| {
-	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.pending_meta })?
-	dir.write_bytes!({ path: "game.sav", contents: cxt.save })?
-	dir.write_bytes!({ path: "game.sav.meta", contents: cxt.complete_meta })
+write_save! = |file, cxt| {
+	file.dir.write_bytes!({ path: file.meta, contents: cxt.pending_meta })?
+	file.dir.write_bytes!({ path: file.save, contents: cxt.save })?
+	file.dir.write_bytes!({ path: file.meta, contents: cxt.complete_meta })
 }

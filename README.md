@@ -65,6 +65,7 @@ Make sure the recommended Roc compiler and GNU Make(how can one Linux distro not
 | `make headless` | Build the headless runner (`runner`) |
 | `make check` | Types & Syntax check |
 | `make clean` | Remove build bins |
+| `make regression` | Run jsmolka test roms |
 
 Or if you are using windows like me, well bud just run:
 
